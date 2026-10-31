@@ -8,6 +8,7 @@ pub mod config;
 pub mod daemon;
 pub mod daily_signals;
 pub mod exits;
+pub mod factor_signals;
 pub mod factor_store;
 pub mod gate;
 pub mod link;

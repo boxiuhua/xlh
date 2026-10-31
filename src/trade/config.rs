@@ -166,6 +166,86 @@ impl Default for SignalCfg {
     }
 }
 
+/// 多因子信号配置(`[trade.factor]`),见 docs/superpowers/specs/2026-10-31-multi-factor-signal-design.md
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FactorCfg {
+    /// 是否启动 trade-factor 线程
+    pub enabled: bool,
+    /// 收盘后开始计算的时刻
+    pub compute_hour: u32,
+    pub compute_minute: u32,
+    /// 计算截止(整点,不含)
+    pub cutoff_hour: u32,
+    /// K 线未更新时的重试间隔(分钟)
+    pub retry_minutes: i64,
+    /// 已证实开市的日子到这个整点仍无当天 K 线:按停牌记无操作
+    pub no_bar_idle_hour: u32,
+    /// 开盘前 AI 利空复核窗口起点(到 09:15 结束)
+    pub preopen_hour: u32,
+    pub preopen_minute: u32,
+    /// 每笔买入基准金额(乘大盘仓位系数)
+    pub base_cash: f64,
+    /// 综合分样本分位 ≥ buy_pct 才买
+    pub buy_pct: f64,
+    /// 持有时综合分样本分位 ≤ sell_pct 卖出
+    pub sell_pct: f64,
+    /// 买入后最短持有交易日(期间只认止损 / 趋势破位 / AI 重大利空)
+    pub min_hold_days: i64,
+    /// 卖出后多少个交易日内不再买入
+    pub rebuy_cooldown_days: i64,
+    /// 防守档买入需超过买入线的标准差倍数
+    pub defense_boost: f64,
+    /// 每个用户每日 AI 调用上限
+    pub ai_daily_cap: usize,
+    /// AI 情绪权重上限(AI 自身 IC 检验达标前)
+    pub ai_weight_cap: f64,
+    /// 全市场初筛候选数
+    pub screen_top_n: usize,
+    /// 横截面样本:全 A 市值前 N 只
+    pub sample_size: usize,
+    /// 样本 K 线逐只联网抓取的间隔(毫秒)
+    pub fetch_interval_ms: u64,
+}
+
+impl Default for FactorCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            compute_hour: 15,
+            compute_minute: 40,
+            cutoff_hour: 21,
+            retry_minutes: 15,
+            no_bar_idle_hour: 17,
+            preopen_hour: 8,
+            preopen_minute: 40,
+            base_cash: 20_000.0,
+            buy_pct: 0.90,
+            sell_pct: 0.40,
+            min_hold_days: 5,
+            rebuy_cooldown_days: 10,
+            defense_boost: 0.5,
+            ai_daily_cap: 60,
+            ai_weight_cap: 0.15,
+            screen_top_n: 20,
+            sample_size: 800,
+            fetch_interval_ms: 300,
+        }
+    }
+}
+
+impl FactorCfg {
+    pub fn rule_cfg(&self) -> crate::stock::factor::rules::RuleCfg {
+        crate::stock::factor::rules::RuleCfg {
+            buy_pct: self.buy_pct,
+            sell_pct: self.sell_pct,
+            min_hold_days: self.min_hold_days,
+            rebuy_cooldown_days: self.rebuy_cooldown_days,
+            defense_boost: self.defense_boost,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TradeCfg {
@@ -190,6 +270,8 @@ pub struct TradeCfg {
     /// 日报发出窗口起点(须收盘后、18:00 前)
     pub daily_report_hour: u32,
     pub daily_report_minute: u32,
+    /// 多因子信号
+    pub factor: FactorCfg,
 }
 
 impl Default for TradeCfg {
@@ -208,6 +290,7 @@ impl Default for TradeCfg {
             daily_report: true,
             daily_report_hour: 15,
             daily_report_minute: 35,
+            factor: FactorCfg::default(),
         }
     }
 }
