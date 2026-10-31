@@ -6,6 +6,7 @@ pub mod compute;
 pub mod ic;
 pub mod news;
 pub mod regime;
+pub mod render;
 pub mod rules;
 pub mod score;
 

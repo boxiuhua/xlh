@@ -114,8 +114,14 @@ pub fn render_new_ticket(t: &Ticket, reason: &str, link: Option<&str>) -> (Strin
         t.code,
         if t.urgency > 0 { "(重发)" } else { "" }
     );
+    // 多因子等多行依据整块放在后面;单行理由保持原格式
+    let reason_block = if reason.contains('\n') {
+        format!("- 触发依据:\n{reason}\n")
+    } else {
+        format!("- 理由:{reason}\n")
+    };
     let mut md = format!(
-        "### {title}\n\n- 数量:{} 股\n- 建议价:{:.2}(现价偏离超过 {:.1}% 需二次确认)\n- 有效期至:{}\n- 理由:{reason}\n",
+        "### {title}\n\n- 数量:{} 股\n- 建议价:{:.2}(现价偏离超过 {:.1}% 需二次确认)\n- 有效期至:{}\n{reason_block}",
         t.qty,
         t.suggest_price,
         t.deviation_th * 100.0,
@@ -200,6 +206,19 @@ mod tests {
             confirmed_at: None,
             ignore_reason: None,
         }
+    }
+
+    #[test]
+    fn render_new_ticket_multiline_reason() {
+        let reason = "- 综合分 +1.42
+- 触发因子:
+  · 主力资金 +1.2";
+        let (_, md) = super::render_new_ticket(&ticket(0), reason, None);
+        assert!(md.contains("- 触发依据:
+- 综合分 +1.42"), "{md}");
+        assert!(!md.contains("理由:- 综合分"), "{md}");
+        let (_, md) = super::render_new_ticket(&ticket(0), "单行", None);
+        assert!(md.contains("- 理由:单行"), "{md}");
     }
 
     #[test]
