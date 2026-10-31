@@ -105,6 +105,8 @@ pub enum SignalSource {
     Mover,
     /// 用户手动 / AI 建议
     Manual,
+    /// 多因子:AI 判定的重大利空卖出(风险保护,待遇同止盈止损)
+    FactorRisk,
 }
 
 impl SignalSource {
@@ -114,6 +116,7 @@ impl SignalSource {
             SignalSource::Strategy => "strategy",
             SignalSource::Mover => "mover",
             SignalSource::Manual => "manual",
+            SignalSource::FactorRisk => "factor_risk",
         }
     }
 
@@ -123,6 +126,7 @@ impl SignalSource {
             "strategy" => Ok(SignalSource::Strategy),
             "mover" => Ok(SignalSource::Mover),
             "manual" => Ok(SignalSource::Manual),
+            "factor_risk" => Ok(SignalSource::FactorRisk),
             _ => Err(anyhow!("未知信号来源: {s}")),
         }
     }
@@ -414,6 +418,11 @@ impl StrategyStatus {
             _ => return Err(anyhow!("未知策略状态: {s}")),
         })
     }
+}
+
+/// 无回测阶段、提交后直接进入观察期的策略类型(异动无历史分时;多因子含不可回测的 AI 因子)。
+pub fn skips_backtest(kind: &str) -> bool {
+    matches!(kind, "mover" | "factor")
 }
 
 /// 待创建 / 待更新的策略定义。策略 = 类型 + 参数网格 + 股票池。

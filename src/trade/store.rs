@@ -237,6 +237,14 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         "INTEGER NOT NULL DEFAULT 0",
     )
     .context("补建 trade_eval_jobs.cancel_requested 失败")?;
+    ensure_column(
+        conn,
+        "trade_strategy_plans",
+        "risk",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .context("补建 trade_strategy_plans.risk 失败")?;
+    crate::trade::factor_store::migrate(conn)?;
     Ok(())
 }
 
@@ -904,11 +912,13 @@ pub fn validate_new_strategy(s: &NewStrategy) -> Result<()> {
     }
     if !matches!(
         s.kind.as_str(),
-        "dca" | "smart_dca" | "trend" | "rsi" | "adaptive" | "mover"
+        "dca" | "smart_dca" | "trend" | "rsi" | "adaptive" | "mover" | "factor"
     ) {
         return Err(anyhow!("未知策略类型: {}", s.kind));
     }
-    if s.pool.is_empty() {
+    // 多因子:股票池可空(自动使用持仓与自选),参数网格可空
+    let is_factor = s.kind == "factor";
+    if s.pool.is_empty() && !is_factor {
         return Err(anyhow!("股票池不能为空"));
     }
     let mut seen = std::collections::HashSet::new();
@@ -924,14 +934,27 @@ pub fn validate_new_strategy(s: &NewStrategy) -> Result<()> {
         .grid_toml
         .parse()
         .map_err(|e| anyhow!("参数网格解析失败: {e}"))?;
-    if grid.is_empty() {
+    if grid.is_empty() && !is_factor {
         return Err(anyhow!("参数网格不能为空"));
+    }
+    Ok(())
+}
+
+/// 多个多因子策略会对同一核心池重复下单、互相覆盖打分记录:每个用户只允许一个。
+fn ensure_single_factor(conn: &Connection, s: &NewStrategy, except: Option<i64>) -> Result<()> {
+    if s.kind == "factor"
+        && list_strategies(conn, s.user_id)?
+            .iter()
+            .any(|x| x.kind == "factor" && Some(x.id) != except)
+    {
+        return Err(anyhow!("每个用户只能有一个多因子策略"));
     }
     Ok(())
 }
 
 pub fn create_strategy(conn: &Connection, s: &NewStrategy, now: NaiveDateTime) -> Result<i64> {
     validate_new_strategy(s)?;
+    ensure_single_factor(conn, s, None)?;
     let hash = strategy_version_hash(&s.kind, &s.grid_toml, &s.pool);
     conn.execute(
         "INSERT INTO trade_strategies (user_id, name, kind, grid_toml, pool_json, version_hash,
@@ -1044,6 +1067,7 @@ pub fn update_definition(
     now: NaiveDateTime,
 ) -> Result<DefinitionUpdate> {
     validate_new_strategy(s)?;
+    ensure_single_factor(conn, s, Some(id))?;
     let Some(cur) = get_strategy(conn, user_id, id)? else {
         return Ok(DefinitionUpdate::NotFound);
     };
@@ -1584,7 +1608,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(n, 16);
+        assert_eq!(n, 20, "含多因子 4 张表");
     }
 
     #[test]

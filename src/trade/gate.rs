@@ -148,7 +148,7 @@ pub fn evaluate(inp: &GateInput) -> GateDecision {
     if !rules.enabled {
         return Reject(GateReject::TradingDisabled);
     }
-    if s.source != SignalSource::Exit {
+    if !matches!(s.source, SignalSource::Exit | SignalSource::FactorRisk) {
         if let Some(last) = inp.last_signal_at {
             if inp.now - last < chrono::Duration::minutes(rules.cooldown_min) {
                 return Reject(GateReject::Cooldown);
@@ -156,7 +156,9 @@ pub fn evaluate(inp: &GateInput) -> GateDecision {
         }
     }
     let mut accounts = match (s.source, inp.admission) {
-        (SignalSource::Exit | SignalSource::Manual, _) => vec![Account::Real, Account::Paper],
+        (SignalSource::Exit | SignalSource::Manual | SignalSource::FactorRisk, _) => {
+            vec![Account::Real, Account::Paper]
+        }
         (_, Admission::NotRequired | Admission::Admitted) => vec![Account::Real, Account::Paper],
         (_, Admission::Probation) => vec![Account::Paper],
         (_, Admission::Blocked) => return Reject(GateReject::NotAdmitted),
@@ -522,6 +524,18 @@ mod tests {
         let mut f = Fx::sell(1000, yesterday());
         f.last = Some(now() - chrono::Duration::minutes(1));
         f.admission = Admission::Blocked;
+        assert_eq!(
+            plans(f.run()),
+            vec![plan(Account::Real, 1000), plan(Account::Paper, 1000)]
+        );
+    }
+
+    #[test]
+    fn factor_risk_ignores_cooldown_and_admission() {
+        let mut f = Fx::sell(1000, yesterday());
+        f.sig.source = SignalSource::FactorRisk;
+        f.last = Some(now() - chrono::Duration::minutes(1));
+        f.admission = Admission::Probation;
         assert_eq!(
             plans(f.run()),
             vec![plan(Account::Real, 1000), plan(Account::Paper, 1000)]

@@ -4,6 +4,7 @@ pub mod backtest;
 pub mod data;
 pub mod diagnose;
 pub mod evidence;
+pub mod factor;
 pub mod fee;
 pub mod forecast;
 pub mod forecast_log;

@@ -317,7 +317,7 @@ fn submit_strategy_in(
     match state::submit_for_backtest_in(conn, user_id, id, now)? {
         Transition::AlreadyHandled => Ok(SubmitStrategyOutcome::AlreadyHandled),
         Transition::Applied => {
-            if s.kind == "mover" {
+            if crate::trade::model::skips_backtest(&s.kind) {
                 return Ok(SubmitStrategyOutcome::Paper);
             }
             match store::enqueue_eval(conn, user_id, id, EvalKind::WalkForward, now)? {

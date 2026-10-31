@@ -183,6 +183,17 @@ fn main() -> Result<()> {
                             eprintln!("[trade] 评估线程启动失败: {e:#}");
                         }
                     }
+                    // 多因子信号:同样受 `[trade] enabled` 总开关约束
+                    if c.enabled && c.factor.enabled {
+                        if let Err(e) = xlh::trade::factor_thread::spawn(
+                            auth_cfg.db_path.clone(),
+                            c.clone(),
+                            auth_cfg.warn_days,
+                            auth_cfg.grace_days,
+                        ) {
+                            eprintln!("[trade] 多因子线程启动失败: {e:#}");
+                        }
+                    }
                 }
                 xlh::push::run_multi_daemon(&conn, auth_cfg.warn_days, auth_cfg.grace_days, sink)
             }

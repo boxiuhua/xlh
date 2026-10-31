@@ -134,6 +134,7 @@ table.tbl td.num,table.tbl th.num{text-align:right;font-variant-numeric:tabular-
           <option value="dca">定投</option>
           <option value="adaptive">自适应</option>
           <option value="mover">盘中异动</option>
+          <option value="factor">多因子(数据+AI时事)</option>
         </select></label>
         <label class="full">参数网格（TOML，每个参数给出候选值列表）<textarea name="grid_toml" rows="5" placeholder="short_window = [5, 10]&#10;long_window = [20, 60]&#10;amount = [10000.0]"></textarea></label>
         <label class="full">股票池（6 位代码，逗号或空白分隔）<input type="text" name="pool" placeholder="600000, 000001"/></label>
@@ -142,6 +143,7 @@ table.tbl td.num,table.tbl th.num{text-align:right;font-variant-numeric:tabular-
       <div class="ticket-actions">
         <button type="submit" class="btn js-save">保存</button>
         <button type="button" class="btn ghost js-cancel-edit" style="display:none">取消编辑</button>
+        <span class="hint">多因子类型的股票池与参数网格可留空：自动使用持仓、推送设置里的股票与自选，收盘后打分、次日开盘出工单，不走前推回测。</span>
         <span class="hint">修改类型、参数网格或股票池会让策略回到草稿，需要重新提交评估；只改名称不影响状态。</span>
       </div>
     </form>
@@ -216,7 +218,7 @@ function sideLabel(side){
 }
 
 function sourceLabel(src){
-  return { exit: '止盈止损', strategy: '日线策略', mover: '异动', manual: '手动' }[src] || (src || '—');
+  return { exit: '止盈止损', strategy: '日线策略', mover: '异动', manual: '手动', factor_risk: '多因子风险卖出' }[src] || (src || '—');
 }
 
 function statusLabel(st){
@@ -665,6 +667,7 @@ const STRATEGY_KINDS = {
   dca: '定投',
   adaptive: '自适应',
   mover: '盘中异动',
+  factor: '多因子',
 };
 
 const STRATEGY_STATUS = {
@@ -1368,7 +1371,7 @@ function sideLabel(side){
 }
 
 function sourceLabel(src){
-  return { exit: '止盈止损', strategy: '日线策略', mover: '异动', manual: '手动' }[src] || (src || '—');
+  return { exit: '止盈止损', strategy: '日线策略', mover: '异动', manual: '手动', factor_risk: '多因子风险卖出' }[src] || (src || '—');
 }
 
 function statusLabel(st){

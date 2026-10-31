@@ -43,6 +43,8 @@ pub struct Listing {
     pub pe_ttm: Option<f64>,
     /// 市净率 MRQ
     pub pb_mrq: Option<f64>,
+    /// 东财行业(估值表 BOARD_NAME);港股与旧缓存为 None
+    pub industry: Option<String>,
 }
 
 impl Listing {
@@ -95,6 +97,8 @@ struct DcRow {
     pb_mrq: Option<f64>,
     #[serde(rename = "TOTAL_MARKET_CAP")]
     market_cap: Option<f64>,
+    #[serde(rename = "BOARD_NAME", default)]
+    board_name: Option<String>,
 }
 
 /// 按代码首位判沪深，与 `secid::resolve_offline` 同规则（估值表不给市场号）
@@ -123,6 +127,10 @@ pub fn parse_snapshot_page(body: &str) -> Result<(Vec<Listing>, usize)> {
             market_cap: d.market_cap,
             pe_ttm: d.pe_ttm,
             pb_mrq: d.pb_mrq,
+            industry: d
+                .board_name
+                .map(|b| b.trim().to_string())
+                .filter(|b| !b.is_empty()),
         })
         .collect();
     Ok((out, count))
@@ -191,7 +199,7 @@ pub fn fetch_a_snapshot(date: NaiveDate) -> Result<Vec<Listing>> {
             std::thread::sleep(PAGE_DELAY);
         }
         let url = format!(
-            "{DC_BASE}&columns=SECURITY_CODE%2CSECURITY_NAME_ABBR%2CPE_TTM%2CPB_MRQ%2CTOTAL_MARKET_CAP\
+            "{DC_BASE}&columns=SECURITY_CODE%2CSECURITY_NAME_ABBR%2CPE_TTM%2CPB_MRQ%2CTOTAL_MARKET_CAP%2CBOARD_NAME\
              &filter=(TRADE_DATE%3D%27{date}%27)&pageNumber={page}&pageSize={PAGE_SIZE}\
              &sortColumns=SECURITY_CODE&sortTypes=1");
         let (rows, count) = parse_snapshot_page(&get(&c, &url, "https://data.eastmoney.com/")?)?;
@@ -306,6 +314,7 @@ pub fn parse_hk_page(body: &str) -> Result<Vec<Listing>> {
             market_cap: r.market_cap.as_ref().and_then(|c| c.num()),
             pe_ttm: r.pe.as_ref().and_then(|c| c.num()),
             pb_mrq: r.pb.as_ref().and_then(|c| c.num()),
+            industry: None,
         })
         .collect())
 }
@@ -350,7 +359,7 @@ pub fn fetch_all(date: NaiveDate) -> Result<Vec<Listing>> {
 
 // ---- CSV 缓存 ----
 
-const HEADER: &str = "market,code,name,market_cap,pe_ttm,pb_mrq";
+const HEADER: &str = "market,code,name,market_cap,pe_ttm,pb_mrq,industry";
 
 fn fmt(v: Option<f64>) -> String {
     v.map(|x| x.to_string()).unwrap_or_default()
@@ -374,13 +383,14 @@ pub fn write_csv(path: &Path, rows: &[Listing]) -> Result<()> {
         // 名称里的逗号会撕裂 CSV 列 → 统一剔除
         let name = r.name.replace([',', '，'], "");
         s.push_str(&format!(
-            "{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{}\n",
             r.market,
             r.code,
             name,
             fmt(r.market_cap),
             fmt(r.pe_ttm),
-            fmt(r.pb_mrq)
+            fmt(r.pb_mrq),
+            r.industry.as_deref().unwrap_or("").replace([',', '，'], "")
         ));
     }
     std::fs::write(path, s).map_err(|e| anyhow!("写清单缓存失败: {e}"))?;
@@ -405,6 +415,11 @@ pub fn read_csv(path: &Path) -> Result<Vec<Listing>> {
             market_cap: num(c[3]),
             pe_ttm: num(c[4]),
             pb_mrq: num(c[5]),
+            // 旧缓存只有 6 列
+            industry: c
+                .get(6)
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty()),
         });
     }
     Ok(out)
@@ -501,6 +516,7 @@ mod tests {
             market_cap: Some(1e9),
             pe_ttm: Some(10.0),
             pb_mrq: Some(1.0),
+            industry: None,
         };
         assert!(mk("ST星源").is_risky_shell());
         assert!(mk("*ST海核").is_risky_shell());
@@ -519,6 +535,7 @@ mod tests {
             market_cap: Some(0.0),
             pe_ttm: None,
             pb_mrq: None,
+            industry: None,
         };
         assert!(!l.is_screenable());
     }
@@ -556,6 +573,7 @@ mod tests {
             market_cap: Some(1.5e12),
             pe_ttm: Some(13.82),
             pb_mrq: None,
+            industry: None,
         }];
         let tmp = std::env::temp_dir().join("xlh_universe_test.csv");
         write_csv(&tmp, &rows).unwrap();
@@ -564,6 +582,37 @@ mod tests {
         assert_eq!(back[0].pb_mrq, None);
         assert!((back[0].pe_ttm.unwrap() - 13.82).abs() < 1e-9);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn listing_csv_without_industry_still_reads() {
+        let tmp = std::env::temp_dir().join("xlh_universe_old_test.csv");
+        std::fs::write(
+            &tmp,
+            "market,code,name,market_cap,pe_ttm,pb_mrq
+1,600519,贵州茅台,1.5e12,13.8,
+",
+        )
+        .unwrap();
+        let back = read_csv(&tmp).unwrap();
+        assert_eq!(back[0].industry, None);
+        let mut rows = back.clone();
+        rows[0].industry = Some("白酒Ⅱ".into());
+        write_csv(&tmp, &rows).unwrap();
+        assert_eq!(
+            read_csv(&tmp).unwrap()[0].industry.as_deref(),
+            Some("白酒Ⅱ")
+        );
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn snapshot_parses_board_name() {
+        let body = r#"{"result":{"data":[{"SECURITY_CODE":"603097","SECURITY_NAME_ABBR":"x","PE_TTM":1.0,"PB_MRQ":1.0,"TOTAL_MARKET_CAP":1.0,"BOARD_NAME":"电网设备"}],"count":1}}"#;
+        let (rows, _) = parse_snapshot_page(body).unwrap();
+        assert_eq!(rows[0].industry.as_deref(), Some("电网设备"));
+        let (rows, _) = parse_snapshot_page(SNAP).unwrap();
+        assert_eq!(rows[0].industry, None);
     }
 
     #[test]
