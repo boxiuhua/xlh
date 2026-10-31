@@ -1,8 +1,10 @@
 //! 多因子打分:数据因子 + AI 时事。纯计算为主,不 use 基金模块、不 use trade。
 //! 设计见 docs/superpowers/specs/2026-10-31-multi-factor-signal-design.md
 
+pub mod ai_judge;
 pub mod compute;
 pub mod ic;
+pub mod news;
 pub mod regime;
 pub mod rules;
 pub mod score;

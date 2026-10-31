@@ -67,33 +67,24 @@ pub fn validate_config(cfg: &AiConfig) -> Result<()> {
     Ok(())
 }
 
-pub fn analyze(cfg: &AiConfig, asset_type: &str, code: &str, context: &Value) -> Result<String> {
+/// 通用对话调用:校验配置 → chat/completions → 返回正文。
+pub fn chat(cfg: &AiConfig, system: &str, user: &str, max_tokens: u32, temperature: f64) -> Result<String> {
     validate_config(cfg)?;
     if !cfg.enabled {
         return Err(anyhow!("AI 分析尚未启用，请先在模型配置中启用并保存"));
     }
     let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
-    let system = if cfg.system_prompt.trim().is_empty() {
-        "你是谨慎的中文证券研究助手。只能依据提供的数据分析，明确区分事实、推断和未知；不得承诺收益或给出确定性交易指令。用简洁中文输出：结论、支撑证据、主要风险、需要继续验证的点。".to_string()
-    } else {
-        cfg.system_prompt.trim().to_string()
-    };
-    let user = format!(
-        "请分析{asset_type} {code}。以下是系统本地计算的指标与回测证据（可能不完整）：\n{}",
-        serde_json::to_string_pretty(context)?
-    );
-    let mut body = serde_json::json!({"model": cfg.model, "temperature": 0.2, "max_tokens": 900,
+    let mut body = serde_json::json!({"model": cfg.model, "temperature": temperature, "max_tokens": max_tokens,
         "messages": [{"role":"system","content":system},{"role":"user","content":user}]});
     apply_provider_options(&mut body, &cfg.base_url);
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(45))
         .build()?;
-    let body = serde_json::to_string(&body)?;
     let reply_text = client
         .post(endpoint)
         .bearer_auth(cfg.api_key.trim())
         .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(body)
+        .body(serde_json::to_string(&body)?)
         .send()
         .context("调用 AI 接口失败")?
         .error_for_status()
@@ -107,7 +98,26 @@ pub fn analyze(cfg: &AiConfig, asset_type: &str, code: &str, context: &Value) ->
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .ok_or_else(|| anyhow!("AI 接口未返回分析正文"))
+        .ok_or_else(|| anyhow!("AI 接口未返回正文"))
+}
+
+pub fn analyze(cfg: &AiConfig, asset_type: &str, code: &str, context: &Value) -> Result<String> {
+    let system = if cfg.system_prompt.trim().is_empty() {
+        "你是谨慎的中文证券研究助手。只能依据提供的数据分析，明确区分事实、推断和未知；不得承诺收益或给出确定性交易指令。用简洁中文输出：结论、支撑证据、主要风险、需要继续验证的点。".to_string()
+    } else {
+        cfg.system_prompt.trim().to_string()
+    };
+    let user = format!(
+        "请分析{asset_type} {code}。以下是系统本地计算的指标与回测证据（可能不完整）：\n{}",
+        serde_json::to_string_pretty(context)?
+    );
+    chat(cfg, &system, &user, 900, 0.2).map_err(|e| {
+        if e.to_string().contains("未返回正文") {
+            anyhow!("AI 接口未返回分析正文")
+        } else {
+            e
+        }
+    })
 }
 
 /// Turn a short user requirement into a reusable system prompt.  Keeping this
@@ -165,6 +175,11 @@ mod tests {
             ..Default::default()
         };
         assert!(validate_config(&c).is_err());
+    }
+    #[test]
+    fn ai_chat_refactor_keeps_validation() {
+        let e = chat(&AiConfig::default(), "s", "u", 10, 0.1).unwrap_err();
+        assert!(e.to_string().contains("尚未启用"), "{e}");
     }
     #[test]
     fn rejects_non_https_endpoint() {
