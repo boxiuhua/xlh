@@ -122,7 +122,7 @@ pub fn load_resolved(
 }
 
 /// `load_resolved` 的实现,抓取函数可注入(测试不联网)。
-fn load_resolved_with(
+pub fn load_resolved_with(
     secid: &super::secid::Secid,
     cache_dir: &Path,
     start: NaiveDate,

@@ -234,6 +234,58 @@ impl Default for FactorCfg {
     }
 }
 
+fn validate_factor(f: &FactorCfg) -> Result<()> {
+    let bad = |msg: String| Err(anyhow!("[trade.factor] {msg}"));
+    if f.compute_hour > 23 || f.compute_minute > 59 || f.preopen_hour > 23 || f.preopen_minute > 59
+    {
+        return bad("时刻不合法".into());
+    }
+    let compute = f.compute_hour * 60 + f.compute_minute;
+    if compute < 15 * 60 {
+        return bad(format!("收盘后才能计算,compute 须不早于 15:00,当前 {:02}:{:02}", f.compute_hour, f.compute_minute));
+    }
+    if f.cutoff_hour > 23 || f.cutoff_hour * 60 <= compute {
+        return bad(format!("cutoff_hour 须在 0..=23 且晚于开始计算时刻,当前 {}", f.cutoff_hour));
+    }
+    if f.no_bar_idle_hour > 23 || f.no_bar_idle_hour * 60 <= compute {
+        return bad(format!("no_bar_idle_hour 须晚于开始计算时刻,当前 {}", f.no_bar_idle_hour));
+    }
+    if !(1..=120).contains(&f.retry_minutes) {
+        return bad(format!("retry_minutes 须在 1..=120,当前 {}", f.retry_minutes));
+    }
+    if f.preopen_hour * 60 + f.preopen_minute >= 9 * 60 + 15 {
+        return bad("开盘前复核须早于 09:15".into());
+    }
+    if !(f.sell_pct > 0.0 && f.sell_pct < f.buy_pct && f.buy_pct < 1.0) {
+        return bad(format!(
+            "须满足 0 < sell_pct < buy_pct < 1,当前 sell {} / buy {}",
+            f.sell_pct, f.buy_pct
+        ));
+    }
+    if !(f.base_cash.is_finite() && f.base_cash > 0.0) {
+        return bad(format!("base_cash 须为正数,当前 {}", f.base_cash));
+    }
+    if f.min_hold_days < 0 || f.rebuy_cooldown_days < 0 {
+        return bad("min_hold_days / rebuy_cooldown_days 须 ≥ 0".into());
+    }
+    if !(f.defense_boost.is_finite() && (0.0..=3.0).contains(&f.defense_boost)) {
+        return bad(format!("defense_boost 须在 [0, 3],当前 {}", f.defense_boost));
+    }
+    if !(0.0..=0.5).contains(&f.ai_weight_cap) {
+        return bad(format!("ai_weight_cap 须在 [0, 0.5],当前 {}", f.ai_weight_cap));
+    }
+    if !(100..=2000).contains(&f.sample_size) {
+        return bad(format!("sample_size 须在 100..=2000,当前 {}", f.sample_size));
+    }
+    if f.screen_top_n > 100 {
+        return bad(format!("screen_top_n 须 ≤ 100,当前 {}", f.screen_top_n));
+    }
+    if f.fetch_interval_ms > 10_000 {
+        return bad(format!("fetch_interval_ms 须 ≤ 10000,当前 {}", f.fetch_interval_ms));
+    }
+    Ok(())
+}
+
 impl FactorCfg {
     pub fn rule_cfg(&self) -> crate::stock::factor::rules::RuleCfg {
         crate::stock::factor::rules::RuleCfg {
@@ -496,6 +548,7 @@ pub fn from_toml_str(text: &str) -> Result<TradeCfg> {
             e.monthly_day
         ));
     }
+    validate_factor(&cfg.factor)?;
     let s = &cfg.signals;
     if [s.compute_hour, s.cutoff_hour, s.emit_hour, s.emit_end_hour]
         .iter()
@@ -861,6 +914,50 @@ mod tests {
             "[trade.signals]\nemit_end_minute = 31",                    // 晚于实盘工单 10:30 过期
             "[trade.signals]\nemit_end_hour = 11\nemit_end_minute = 0",
             "[trade.signals]\nunknown = 1",
+        ] {
+            assert!(from_toml_str(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn factor_cfg_defaults_valid() {
+        let cfg = from_toml_str("").unwrap();
+        assert_eq!(cfg.factor, FactorCfg::default());
+        let cfg = from_toml_str("[trade.factor]
+buy_pct = 0.95
+ai_daily_cap = 10").unwrap();
+        assert_eq!((cfg.factor.buy_pct, cfg.factor.ai_daily_cap), (0.95, 10));
+    }
+
+    #[test]
+    fn factor_cfg_rejects_inverted_pcts() {
+        for bad in [
+            "[trade.factor]
+buy_pct = 0.3
+sell_pct = 0.4",
+            "[trade.factor]
+buy_pct = 1.0",
+            "[trade.factor]
+sell_pct = 0.0",
+            "[trade.factor]
+compute_hour = 14",
+            "[trade.factor]
+cutoff_hour = 15",
+            "[trade.factor]
+preopen_hour = 9
+preopen_minute = 20",
+            "[trade.factor]
+sample_size = 50",
+            "[trade.factor]
+ai_weight_cap = 0.6",
+            "[trade.factor]
+base_cash = 0",
+            "[trade.factor]
+min_hold_days = -1",
+            "[trade.factor]
+retry_minutes = 0",
+            "[trade.factor]
+unknown = 1",
         ] {
             assert!(from_toml_str(bad).is_err(), "{bad}");
         }

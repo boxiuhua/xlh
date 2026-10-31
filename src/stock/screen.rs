@@ -390,6 +390,7 @@ mod tests {
             market_cap: Some(cap),
             pe_ttm: pe,
             pb_mrq: Some(5.0),
+            industry: None,
         }
     }
 

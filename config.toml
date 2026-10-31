@@ -80,3 +80,22 @@ max_push_per_tick = 5
 # emit_minute = 25
 # emit_end_hour = 10    # 窗口结束:已证实开市的日子仍未发出的计划作废
 # emit_end_minute = 30
+
+# [trade.factor]        # 多因子信号(数据因子 + AI 读新闻/政策),策略类型选「多因子」后生效
+# enabled = true
+# compute_hour = 15     # 收盘后开始打分(样本 K 线未更新会每 retry_minutes 分钟重试)
+# compute_minute = 40
+# cutoff_hour = 21
+# retry_minutes = 15
+# preopen_hour = 8      # 开盘前 AI 复核隔夜公告,到 09:15 结束
+# preopen_minute = 40
+# base_cash = 20000.0   # 每笔买入基准金额(× 大盘仓位系数 1.0/0.6/0.3)
+# buy_pct = 0.90        # 综合分进入样本前 10% 才买
+# sell_pct = 0.40       # 持有时跌到样本 40% 分位以下卖出(中间为不动区)
+# min_hold_days = 5     # 买入后最短持有交易日(止损/趋势破位/AI 重大利空除外)
+# rebuy_cooldown_days = 10
+# ai_daily_cap = 60     # 每个用户每日 AI 调用上限(用各用户推送设置里的 AI Key)
+# ai_weight_cap = 0.15  # AI 情绪权重上限(AI 自身 IC 检验达标前)
+# screen_top_n = 20     # 全市场初筛候选数(只推荐,不出工单)
+# sample_size = 800     # 横截面样本:全 A 市值前 N 只
+# fetch_interval_ms = 300

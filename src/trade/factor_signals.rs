@@ -1041,6 +1041,80 @@ pub fn refresh_weights(
     Ok(true)
 }
 
+/// 收盘计算完成后给用户的「多因子收盘结论」:大盘档位、AI 宏观、次日计划、初筛候选。
+/// 当日无全局结论时返回 None。
+pub fn digest(conn: &Connection, user_id: i64, day: NaiveDate) -> Result<Option<(String, String)>> {
+    let Some(m) = factor_store::get_market(conn, day)? else {
+        return Ok(None);
+    };
+    let title = format!("多因子收盘结论 {day}");
+    let mut md = format!("### {title}\n\n");
+    let regime = regime::Regime::parse(&m.regime).unwrap_or(regime::Regime::Neutral);
+    md.push_str(&format!(
+        "- 大盘:{}(仓位系数 {:.1})\n",
+        regime.label_zh(),
+        regime.multiplier()
+    ));
+    let notes: Vec<String> = serde_json::from_str(&m.notes).unwrap_or_default();
+    for n in notes.iter().take(5) {
+        md.push_str(&format!("  · {n}\n"));
+    }
+    if let Some(j) = factor_store::get_ai(conn, user_id, day, "market", "close")? {
+        if let Ok(Some(v)) = serde_json::from_str::<Option<MarketVerdict>>(&j) {
+            md.push_str(&format!("- AI 宏观政策:{}(评分 {:+.1})\n", v.summary, v.market));
+            if !v.industries.is_empty() {
+                let inds: Vec<String> = v
+                    .industries
+                    .iter()
+                    .take(6)
+                    .map(|(n, s)| format!("{n} {s:+.1}"))
+                    .collect();
+                md.push_str(&format!("  · 行业政策:{}\n", inds.join("、")));
+            }
+        }
+    }
+    let mut stmt = conn.prepare(
+        "SELECT p.code, p.side, p.risk FROM trade_strategy_plans p
+         JOIN trade_strategies s ON s.id = p.strategy_id
+         WHERE p.user_id = ?1 AND p.basis_date = ?2 AND p.status = 'planned' AND s.kind = 'factor'
+         ORDER BY p.side, p.code",
+    )?;
+    let plans: Vec<(String, Option<String>, bool)> = stmt
+        .query_map(
+            rusqlite::params![user_id, day.format(DATE_FMT).to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    if plans.is_empty() {
+        md.push_str("- 次日计划:无\n");
+    } else {
+        md.push_str("- 次日计划(开盘后经风控生成工单):\n");
+        for (code, side, risk) in &plans {
+            let label = match (side.as_deref(), risk) {
+                (Some("sell"), true) => "风险卖出",
+                (Some("sell"), false) => "卖出",
+                _ => "买入",
+            };
+            md.push_str(&format!("  · {label} {code}\n"));
+        }
+    }
+    let cands: Vec<Candidate> = serde_json::from_str(&m.candidates).unwrap_or_default();
+    if !cands.is_empty() {
+        md.push_str("- 初筛候选(样本内综合分最高,加入自选后次日进入核心池):\n");
+        for c in cands.iter().take(10) {
+            md.push_str(&format!(
+                "  · {} {}(样本前 {:.0}%;{})\n",
+                c.code,
+                c.name,
+                ((1.0 - c.pct) * 100.0).max(1.0),
+                c.drivers.join("、")
+            ));
+        }
+    }
+    md.push_str("\n> 以上为多因子模型的打分结果,不构成投资建议。\n");
+    Ok(Some((title, md)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1450,6 +1524,28 @@ mod tests {
         // 窗口外不跑
         let r3 = preopen_check(&mut c, &mut m, &FactorCfg::default(), at(11, 3, 9, 30)).unwrap();
         assert!(!r3.ran);
+    }
+
+    #[test]
+    fn digest_lists_regime_candidates_and_plans() {
+        let mut c = db();
+        push_cfg(&c, &[], &["600005"], false);
+        factor_strategy(&c, &[]);
+        let mut m = Mock::new();
+        compute_close(&mut c, &mut m, &cfg_always_buy(), &mut FactorState::default(), at(10, 30, 15, 45))
+            .unwrap();
+        let (title, md) = digest(&c, 1, today()).unwrap().unwrap();
+        assert!(title.contains("多因子收盘结论"), "{title}");
+        assert!(md.contains("大盘") && md.contains("进攻"), "{md}");
+        assert!(md.contains("次日计划") && md.contains("买入 600005"), "{md}");
+        assert!(md.contains("初筛候选"), "{md}");
+        assert!(!md.contains("建议买入"), "{md}");
+    }
+
+    #[test]
+    fn digest_none_without_market() {
+        let c = db();
+        assert!(digest(&c, 1, today()).unwrap().is_none());
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod daily_signals;
 pub mod exits;
 pub mod factor_signals;
 pub mod factor_store;
+pub mod factor_thread;
 pub mod gate;
 pub mod link;
 pub mod model;
