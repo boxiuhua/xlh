@@ -180,6 +180,27 @@ pub fn derive_weights(prior: &Weights, stats: &BTreeMap<FactorId, IcStat>, min_i
     out
 }
 
+/// 把 AI 情绪权重设为 `target`(AI 自身检验达标后放宽用),其余因子按比例缩放,Σ|w| 不变为 1。
+pub fn set_ai(w: &mut Weights, target: f64) {
+    let sign =
+        w.0.get(&FactorId::AiSentiment)
+            .map_or(1.0, |v| if *v < 0.0 { -1.0 } else { 1.0 });
+    let others: f64 =
+        w.0.iter()
+            .filter(|(id, _)| **id != FactorId::AiSentiment)
+            .map(|(_, v)| v.abs())
+            .sum();
+    if others > 0.0 {
+        let k = (1.0 - target) / others;
+        for (id, v) in w.0.iter_mut() {
+            if *id != FactorId::AiSentiment {
+                *v *= k;
+            }
+        }
+    }
+    w.0.insert(FactorId::AiSentiment, sign * target);
+}
+
 /// AI 情绪权重封顶,超出部分按比例分给其余因子。
 pub fn cap_ai(w: &mut Weights, cap: f64) {
     let Some(&ai) = w.0.get(&FactorId::AiSentiment) else {
@@ -310,6 +331,16 @@ mod tests {
         let s: f64 = w.0.values().map(|v| v.abs()).sum();
         assert!((s - 1.0).abs() < 1e-9);
         assert!(w.0[&FactorId::Flow10].abs() > 0.15);
+    }
+
+    #[test]
+    fn set_ai_raises_and_renormalizes() {
+        let mut w = Weights::default_prior();
+        set_ai(&mut w, 0.30);
+        assert!((w.0[&FactorId::AiSentiment] - 0.30).abs() < 1e-12);
+        let s: f64 = w.0.values().map(|v| v.abs()).sum();
+        assert!((s - 1.0).abs() < 1e-9);
+        assert!(w.0[&FactorId::Flow10] < Weights::default_prior().0[&FactorId::Flow10]);
     }
 
     #[test]

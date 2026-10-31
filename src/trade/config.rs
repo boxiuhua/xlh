@@ -350,6 +350,20 @@ pub struct TradeCfg {
     pub factor: FactorCfg,
 }
 
+impl TradeCfg {
+    /// 配置合法但多半不是用户本意的组合,启动时打印。
+    pub fn startup_warnings(&self) -> Vec<String> {
+        let mut w = Vec::new();
+        if self.enabled && self.factor.enabled && !self.signals.enabled {
+            w.push(
+                "[trade.signals] enabled = false:多因子计划与 AI 风险卖出都经它在开盘时发出,将不会生成任何工单"
+                    .to_string(),
+            );
+        }
+        w
+    }
+}
+
 impl Default for TradeCfg {
     fn default() -> Self {
         Self {
@@ -988,5 +1002,17 @@ unknown = 1",
         ] {
             assert!(from_toml_str(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn warns_when_factor_on_but_signals_off() {
+        let cfg = from_toml_str(
+            "[trade.signals]
+enabled = false",
+        )
+        .unwrap();
+        let w = cfg.startup_warnings();
+        assert!(w.iter().any(|x| x.contains("多因子")), "{w:?}");
+        assert!(from_toml_str("").unwrap().startup_warnings().is_empty());
     }
 }

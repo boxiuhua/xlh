@@ -184,10 +184,28 @@ pub fn put_ai(
     Ok(())
 }
 
-/// 当日已缓存的 AI 调用次数(每次调用都落一行,失败也落)。
+/// 该用户该代码在 `before` 之前最近一次打分的动作。
+pub fn prev_action(
+    conn: &Connection,
+    user_id: i64,
+    code: &str,
+    before: NaiveDate,
+) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT action FROM trade_factor_scores
+         WHERE user_id = ?1 AND code = ?2 AND basis_date < ?3
+         ORDER BY basis_date DESC LIMIT 1",
+        params![user_id, code, before.format(DATE_FMT).to_string()],
+        |r| r.get(0),
+    )
+    .optional()
+    .context("读取上次打分动作失败")
+}
+
+/// 当日已缓存的 AI 调用次数(每次调用都落一行,失败也落;`__` 开头的标记行不计)。
 pub fn ai_calls_on(conn: &Connection, user_id: i64, day: NaiveDate) -> Result<usize> {
     let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM trade_factor_ai WHERE user_id = ?1 AND day = ?2",
+        "SELECT COUNT(*) FROM trade_factor_ai WHERE user_id = ?1 AND day = ?2 AND substr(subject, 1, 2) != '__'",
         params![user_id, day.format(DATE_FMT).to_string()],
         |r| r.get(0),
     )?;
