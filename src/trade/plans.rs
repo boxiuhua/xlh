@@ -52,6 +52,8 @@ pub struct NewPlan {
     pub basis_date: NaiveDate,
     pub reason: String,
     pub status: PlanStatus,
+    /// 多因子 AI 重大利空卖出:发出时走 `SignalSource::FactorRisk`
+    pub risk: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,14 +69,38 @@ pub struct SignalPlan {
     pub reason: String,
     pub status: PlanStatus,
     pub note: Option<String>,
+    pub risk: bool,
+}
+
+/// 风险卖出:同键无行则插入;已有非 submitted 且非风险卖出的行则改写为 planned 风险卖出。
+/// 已是风险卖出或已发出返回 false。
+pub fn upsert_risk_sell(conn: &Connection, p: &NewPlan, now: NaiveDateTime) -> Result<bool> {
+    if insert_plan(conn, p, now)? {
+        return Ok(true);
+    }
+    let n = conn.execute(
+        "UPDATE trade_strategy_plans
+         SET side = ?1, cash = ?2, reason = ?3, status = 'planned', risk = 1, note = NULL, settled_at = NULL
+         WHERE strategy_id = ?4 AND code = ?5 AND basis_date = ?6
+           AND risk = 0 AND status IN ('planned', 'idle', 'dropped')",
+        params![
+            p.side.map(side_str),
+            p.cash,
+            p.reason,
+            p.strategy_id,
+            p.code,
+            p.basis_date.format(DATE_FMT).to_string(),
+        ],
+    )?;
+    Ok(n == 1)
 }
 
 /// 写入一行计划;同一 `(strategy_id, code, basis_date)` 已存在时不覆盖,返回 false。
 pub fn insert_plan(conn: &Connection, p: &NewPlan, now: NaiveDateTime) -> Result<bool> {
     let n = conn.execute(
         "INSERT OR IGNORE INTO trade_strategy_plans
-           (user_id, strategy_id, version_hash, code, side, cash, basis_date, reason, status, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+           (user_id, strategy_id, version_hash, code, side, cash, basis_date, reason, status, created_at, risk)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             p.user_id,
             p.strategy_id,
@@ -86,6 +112,7 @@ pub fn insert_plan(conn: &Connection, p: &NewPlan, now: NaiveDateTime) -> Result
             p.reason,
             p.status.as_str(),
             fmt_ts(now),
+            p.risk,
         ],
     )?;
     Ok(n == 1)
@@ -116,6 +143,7 @@ fn plan_from_row(r: &Row) -> rusqlite::Result<SignalPlanRaw> {
         reason: r.get(8)?,
         status: r.get(9)?,
         note: r.get(10)?,
+        risk: r.get(11)?,
     })
 }
 
@@ -132,6 +160,7 @@ struct SignalPlanRaw {
     reason: String,
     status: String,
     note: Option<String>,
+    risk: bool,
 }
 
 impl SignalPlanRaw {
@@ -150,6 +179,7 @@ impl SignalPlanRaw {
             reason: self.reason,
             status: PlanStatus::parse(&self.status)?,
             note: self.note,
+            risk: self.risk,
         })
     }
 }
@@ -157,7 +187,7 @@ impl SignalPlanRaw {
 /// 待发出的计划:状态为 planned 且基准日早于 `today`(今天算的明天才发)。
 pub fn due_plans(conn: &Connection, today: NaiveDate) -> Result<Vec<SignalPlan>> {
     let mut stmt = conn.prepare(
-        "SELECT id, user_id, strategy_id, version_hash, code, side, cash, basis_date, reason, status, note
+        "SELECT id, user_id, strategy_id, version_hash, code, side, cash, basis_date, reason, status, note, risk
          FROM trade_strategy_plans
          WHERE status = 'planned' AND basis_date < ?1 ORDER BY id",
     )?;
@@ -210,7 +240,32 @@ mod tests {
             basis_date: basis,
             reason: "r".into(),
             status,
+            risk: false,
         }
+    }
+
+    #[test]
+    fn upsert_risk_sell_overrides_idle_once() {
+        let c = db();
+        insert_plan(&c, &plan("600000", d(16), PlanStatus::Idle), at(16, 15)).unwrap();
+        let risk = NewPlan {
+            side: Some(Direction::Sell),
+            cash: None,
+            reason: "AI 重大利空".into(),
+            status: PlanStatus::Planned,
+            risk: true,
+            ..plan("600000", d(16), PlanStatus::Planned)
+        };
+        assert!(upsert_risk_sell(&c, &risk, at(17, 8)).unwrap());
+        assert!(!upsert_risk_sell(&c, &risk, at(17, 8)).unwrap(), "再次执行不重复");
+        let due = due_plans(&c, d(17)).unwrap();
+        assert_eq!(due.len(), 1);
+        assert!(due[0].risk);
+        assert_eq!(due[0].side, Some(Direction::Sell));
+        // 无行时直接插入
+        let other = NewPlan { code: "600036".into(), ..risk.clone() };
+        assert!(upsert_risk_sell(&c, &other, at(17, 8)).unwrap());
+        assert_eq!(due_plans(&c, d(17)).unwrap().len(), 2);
     }
 
     #[test]

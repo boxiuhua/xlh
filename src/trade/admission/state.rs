@@ -109,15 +109,15 @@ pub fn submit_for_backtest_in(
     let Some(s) = store::get_strategy(conn, user_id, id)? else {
         return Ok(Transition::AlreadyHandled);
     };
-    let to = if s.kind == "mover" {
+    let to = if crate::trade::model::skips_backtest(&s.kind) {
         StrategyStatus::Paper
     } else {
         StrategyStatus::Backtesting
     };
-    let reason = if s.kind == "mover" {
-        "异动类无历史分时,直接进入观察期"
-    } else {
-        "提交前推回测"
+    let reason = match s.kind.as_str() {
+        "mover" => "异动类无历史分时,直接进入观察期",
+        "factor" => "多因子无回测阶段,直接进入观察期",
+        _ => "提交前推回测",
     };
     for expect in [
         StrategyStatus::Draft,
@@ -380,6 +380,23 @@ mod tests {
             (StrategyStatus::Backtesting, Some("提交评估"))
         );
         assert_eq!(store::list_status_events(&c, id, 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn factor_strategies_skip_backtest_stage() {
+        let c = db();
+        let f = strategy(&c, "factor");
+        assert_eq!(
+            submit_for_backtest(&c, 1, f, at(16, 9, 1)).unwrap(),
+            Transition::Applied
+        );
+        assert_eq!(
+            store::get_strategy(&c, 1, f).unwrap().unwrap().status,
+            StrategyStatus::Paper
+        );
+        assert!(crate::trade::model::skips_backtest("factor"));
+        assert!(crate::trade::model::skips_backtest("mover"));
+        assert!(!crate::trade::model::skips_backtest("rsi"));
     }
 
     #[test]

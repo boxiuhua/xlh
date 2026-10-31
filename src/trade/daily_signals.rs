@@ -49,7 +49,8 @@ where
     for uid in store::users_with_strategies(conn)? {
         for s in store::list_strategies(conn, uid)? {
             // 异动策略由实时异动出信号(设计裁决 9),不走日线计算
-            if s.kind == "mover"
+            // 多因子由 trade-factor 线程出计划(factor_signals),同样不走这里
+            if crate::trade::model::skips_backtest(&s.kind)
                 || !matches!(s.status, StrategyStatus::Paper | StrategyStatus::Admitted)
             {
                 continue;
@@ -81,6 +82,7 @@ where
                     basis_date: today,
                     reason,
                     status,
+                    risk: false,
                 };
                 let Some(params) = metrics.as_ref().and_then(|m| m.live_params_for(code)) else {
                     plans::insert_plan(
@@ -298,10 +300,24 @@ pub fn emit_due(
             continue;
         };
         let Some(side) = p.side else { continue };
+        // 多因子 AI 重大利空:风险保护卖出,不绑定策略(免准入、免冷却、可卖全部实盘持仓)
+        let (source, strategy_id, dedup_key) = if p.risk {
+            (
+                SignalSource::FactorRisk,
+                None,
+                format!("factor-risk-{}-{}", p.code, p.basis_date),
+            )
+        } else {
+            (
+                SignalSource::Strategy,
+                Some(p.strategy_id),
+                format!("strategy-{}-{}-{}", p.strategy_id, p.code, p.basis_date),
+            )
+        };
         let sig = NewSignal {
             user_id: p.user_id,
-            source: SignalSource::Strategy,
-            strategy_id: Some(p.strategy_id),
+            source,
+            strategy_id,
             code: p.code.clone(),
             name: None,
             side,
@@ -309,7 +325,7 @@ pub fn emit_due(
             ref_price: q.price,
             reason: p.reason.clone(),
             ai_note: None,
-            dedup_key: format!("strategy-{}-{}-{}", p.strategy_id, p.code, p.basis_date),
+            dedup_key,
             suggest_cash: p.cash,
             suggest_qty: None,
         };
@@ -814,6 +830,78 @@ mod tests {
         let r = emit_due(&mut c, &Boom, &SignalCfg::default(), at(9, 21, 9, 26)).unwrap();
         assert_eq!(r.dropped, 1);
         assert!(plans::due_plans(&c, d(9, 21)).unwrap().is_empty());
+    }
+
+    fn factor_strategy(c: &Connection) -> i64 {
+        let id = store::create_strategy(
+            c,
+            &NewStrategy {
+                user_id: 1,
+                name: "多因子".into(),
+                kind: "factor".into(),
+                grid_toml: String::new(),
+                pool: vec!["600000".into()],
+            },
+            at(9, 1, 9, 0),
+        )
+        .unwrap();
+        state::submit_for_backtest(c, 1, id, at(9, 1, 9, 1)).unwrap();
+        id
+    }
+
+    #[test]
+    fn compute_skips_factor_kind() {
+        let c = db();
+        factor_strategy(&c);
+        let r = compute(
+            &c,
+            &SignalCfg::default(),
+            at(9, 18, 15, 30),
+            &WalkForwardCfg::default(),
+            |_| panic!("多因子策略不走日线策略计算"),
+        )
+        .unwrap();
+        assert_eq!((r.planned, r.idle, r.pending), (0, 0, 0));
+    }
+
+    #[test]
+    fn risk_plan_emits_factor_risk_signal_without_strategy() {
+        let mut c = db();
+        store::set_capital(&c, 1, Account::Real, 1_000_000.0, at(9, 1, 9, 0)).unwrap();
+        let mut pos = crate::trade::model::Position::empty(1, Account::Real, "600000");
+        pos.qty = 1000;
+        pos.avg_cost = 10.0;
+        pos.last_buy_date = Some(d(9, 1));
+        store::upsert_position(&c, &pos, at(9, 1, 10, 0)).unwrap();
+        let sid = factor_strategy(&c);
+        let s = store::get_strategy(&c, 1, sid).unwrap().unwrap();
+        plans::insert_plan(
+            &c,
+            &NewPlan {
+                user_id: 1,
+                strategy_id: sid,
+                version_hash: s.version_hash,
+                code: "600000".into(),
+                side: Some(crate::event::Direction::Sell),
+                cash: None,
+                basis_date: d(9, 18),
+                reason: "AI 重大利空:立案调查".into(),
+                status: PlanStatus::Planned,
+                risk: true,
+            },
+            at(9, 18, 16, 0),
+        )
+        .unwrap();
+        let fresh = Stub(vec![q("600000", 10.0, at(9, 21, 9, 25))]);
+        let r = emit_due(&mut c, &fresh, &SignalCfg::default(), at(9, 21, 9, 26)).unwrap();
+        assert_eq!(r.submitted, 1);
+        assert_eq!(r.new_real_tickets.len(), 1, "观察期内的风险卖出也出实盘卖单");
+        let (src, sid_col): (String, Option<i64>) = c
+            .query_row("SELECT source, strategy_id FROM trade_signals", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((src.as_str(), sid_col), ("factor_risk", None));
     }
 
     /// 不能拿报价时才发现的「全局」作废理由都不该去拉报价。

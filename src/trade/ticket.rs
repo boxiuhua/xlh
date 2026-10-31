@@ -52,7 +52,7 @@ fn at_time(now: NaiveDateTime, h: u32, m: u32) -> NaiveDateTime {
 pub fn default_expiry(source: SignalSource, now: NaiveDateTime) -> NaiveDateTime {
     use chrono::Duration;
     match source {
-        SignalSource::Exit => now + Duration::minutes(30),
+        SignalSource::Exit | SignalSource::FactorRisk => now + Duration::minutes(30),
         SignalSource::Mover => now + Duration::minutes(10),
         SignalSource::Strategy => {
             let end = at_time(now, 10, 30);

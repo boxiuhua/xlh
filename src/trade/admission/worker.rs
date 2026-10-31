@@ -158,7 +158,7 @@ where
             )?
             .unwrap_or(s.updated_at);
             let stats = stats::paper_stats(conn, job.user_id, job.strategy_id, since, ctx.now)?;
-            let is_mover = s.kind == "mover";
+            let is_mover = crate::trade::model::skips_backtest(&s.kind);
             let baseline = if is_mover {
                 None
             } else {

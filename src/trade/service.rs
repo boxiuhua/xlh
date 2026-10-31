@@ -23,7 +23,10 @@ pub fn resolve_admission(conn: &Connection, sig: &NewSignal) -> Result<Admission
         return crate::trade::admission::state::admission_for(conn, sig.user_id, sig.strategy_id);
     }
     Ok(match sig.source {
-        SignalSource::Exit | SignalSource::Manual => Admission::NotRequired,
+        // 多因子风险卖出:风险保护,与止盈止损同待遇(spec §3.3)
+        SignalSource::Exit | SignalSource::Manual | SignalSource::FactorRisk => {
+            Admission::NotRequired
+        }
         // 没绑定异动策略的异动信号:仅模拟盘(计划 2b 起的既有行为)
         SignalSource::Mover => Admission::Probation,
         // 日线策略信号必须来自某个策略;没有就是调用方的错,宁可拒绝
