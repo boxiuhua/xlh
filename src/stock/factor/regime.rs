@@ -68,19 +68,20 @@ pub struct RegimeView {
     pub notes: Vec<String>,
 }
 
+/// `index`:(指数名, 日 K)。
 pub fn assess(
-    index_bars: &[&[StockBar]],
+    index: &[(&str, &[StockBar])],
     breadth_series: &[f64],
     amount_ratio: Option<f64>,
     macro_ai: Option<f64>,
 ) -> RegimeView {
     let mut notes = Vec::new();
     let mut votes = 0;
-    for bars in index_bars {
+    for (name, bars) in index {
         let c: Vec<f64> = bars.iter().map(|b| b.adj_close).collect();
         let n = c.len();
         if n < 80 {
-            notes.push("指数 K 线不足 80 根,未计入".to_string());
+            notes.push(format!("{name} K 线不足 80 根,未计入"));
             continue;
         }
         let ma_now = c[n - 60..].iter().sum::<f64>() / 60.0;
@@ -88,8 +89,12 @@ pub fn assess(
         let last = c[n - 1];
         if last > ma_now && ma_now > ma_prev {
             votes += 1;
+            notes.push(format!("{name} 站上 MA60 且 MA60 上行"));
         } else if last < ma_now && ma_now < ma_prev {
             votes -= 1;
+            notes.push(format!("{name} 跌破 MA60 且 MA60 下行"));
+        } else {
+            notes.push(format!("{name} 与 MA60 方向不一致,中性"));
         }
     }
     let mut level = match votes {
@@ -174,20 +179,26 @@ mod tests {
     #[test]
     fn regime_offense_when_both_indices_rising() {
         let (a, b) = (rising(), rising());
-        assert_eq!(assess(&[&a, &b], &[], None, None).regime, Regime::Offense);
+        assert_eq!(
+            assess(&[("沪深300", &a), ("中证1000", &b)], &[], None, None).regime,
+            Regime::Offense
+        );
     }
 
     #[test]
     fn regime_defense_when_both_indices_below_falling_ma60() {
         let (a, b) = (falling(), falling());
-        assert_eq!(assess(&[&a, &b], &[], None, None).regime, Regime::Defense);
+        assert_eq!(
+            assess(&[("沪深300", &a), ("中证1000", &b)], &[], None, None).regime,
+            Regime::Defense
+        );
     }
 
     #[test]
     fn breadth_collapse_downgrades_one_notch() {
         let (a, b) = (rising(), rising());
         let br = [0.5, 0.45, 0.4, 0.35, 0.3, 0.28, 0.25];
-        let v = assess(&[&a, &b], &br, None, None);
+        let v = assess(&[("沪深300", &a), ("中证1000", &b)], &br, None, None);
         assert_eq!(v.regime, Regime::Neutral);
         assert!(!v.notes.is_empty());
     }
@@ -196,12 +207,12 @@ mod tests {
     fn macro_ai_cannot_exceed_bounds() {
         let (a, b) = (rising(), rising());
         assert_eq!(
-            assess(&[&a, &b], &[], None, Some(2.0)).regime,
+            assess(&[("沪深300", &a), ("中证1000", &b)], &[], None, Some(2.0)).regime,
             Regime::Offense
         );
         let (c, d) = (falling(), falling());
         assert_eq!(
-            assess(&[&c, &d], &[], None, Some(-2.0)).regime,
+            assess(&[("沪深300", &c), ("中证1000", &d)], &[], None, Some(-2.0)).regime,
             Regime::Defense
         );
     }
@@ -210,9 +221,24 @@ mod tests {
     fn shrinking_volume_in_weak_market_downgrades() {
         let (a, b) = (rising(), falling());
         assert_eq!(
-            assess(&[&a, &b], &[], Some(0.7), None).regime,
+            assess(&[("沪深300", &a), ("中证1000", &b)], &[], Some(0.7), None).regime,
             Regime::Defense
         );
+    }
+
+    #[test]
+    fn defense_note_names_weak_index() {
+        let (a, b) = (falling(), falling());
+        let v = assess(&[("沪深300", &a), ("中证1000", &b)], &[], None, None);
+        assert!(
+            v.notes
+                .iter()
+                .any(|n| n.contains("沪深300") && n.contains("MA60")),
+            "{v:?}"
+        );
+        let (c, d) = (rising(), rising());
+        let v = assess(&[("沪深300", &c), ("中证1000", &d)], &[], None, None);
+        assert!(v.notes.iter().any(|n| n.contains("中证1000")), "{v:?}");
     }
 
     #[test]

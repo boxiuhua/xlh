@@ -50,6 +50,10 @@ pub trait FactorData {
     fn ai(&mut self, cfg: &AiConfig, system: &str, user: &str) -> Result<String>;
     /// 规则否决原因(ST、上市不足 60 日、解禁、减持预披露等)
     fn risk_flags(&mut self, code: &str) -> Result<Vec<String>>;
+    /// 当前真实时刻(开盘前复核用来判断截止);None 表示沿用调用方传入的时刻
+    fn now(&mut self) -> Option<NaiveDateTime> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -70,11 +74,12 @@ pub struct FactorState {
 pub(crate) struct MarketCtx {
     pub day: NaiveDate,
     stats: HashMap<FactorId, FactorStat>,
+    /// (指数名, 日 K)
     weights: Weights,
     /// 样本综合分(升序)
     sample_scores: Vec<f64>,
     sample_sd: f64,
-    index: Vec<Vec<StockBar>>,
+    index: Vec<(&'static str, Vec<StockBar>)>,
     breadth: Vec<f64>,
     amount_ratio: Option<f64>,
     base: RegimeView,
@@ -104,6 +109,8 @@ pub struct Candidate {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CloseReport {
     pub skipped_closed: bool,
+    /// 没有观察期 / 已准入的多因子策略:什么都没算
+    pub no_targets: bool,
     pub planned: usize,
     pub idle: usize,
     pub pending: usize,
@@ -383,15 +390,16 @@ fn build_market(
     // 大盘环境
     let mut notes = Vec::new();
     let mut index = Vec::new();
-    index.push(hs300);
+    index.push(("沪深300", hs300));
     match data.index_bars("000852") {
-        Ok(b) => index.push(b),
+        Ok(b) => index.push(("中证1000", b)),
         Err(e) => notes.push(format!("指数 000852 行情缺失: {e:#}")),
     }
     let refs: Vec<&[StockBar]> = sample_bars.iter().map(|(_, b)| b.as_slice()).collect();
     let breadth = regime::breadth(&refs);
     let amount_ratio = amount_ratio(&sample_bars, today);
-    let idx_refs: Vec<&[StockBar]> = index.iter().map(|b| b.as_slice()).collect();
+    let idx_refs: Vec<(&str, &[StockBar])> =
+        index.iter().map(|(n, b)| (*n, b.as_slice())).collect();
     let mut base = regime::assess(&idx_refs, &breadth, amount_ratio, None);
     base.notes.splice(0..0, notes);
     let flash = data.flash().unwrap_or_else(|e| {
@@ -828,6 +836,11 @@ fn score_code(
         }
         Action::Remind { why } => {
             plans::insert_plan(conn, &base(PlanStatus::Idle, reason.clone()), now)?;
+            // 卖出条件持续成立时只在第一次提醒,不每天刷屏
+            if factor_store::prev_action(conn, u.user_id, code, today)?.as_deref() == Some("remind")
+            {
+                return Ok(Outcome::Idle);
+            }
             let hint = held.map_or(render::HINT_PUSH_ONLY, |h| h.hint.as_str());
             let (t, md) = render::reminder(code, &name, why, &reason, hint);
             Outcome::Remind(t, md)
@@ -855,6 +868,7 @@ pub fn compute_close(
     }
     let targets = factor_strategies(conn)?;
     if targets.is_empty() {
+        r.no_targets = true;
         return Ok(r);
     }
     if st.market.as_ref().map(|m| m.day) != Some(today) {
@@ -868,7 +882,8 @@ pub fn compute_close(
         }
     }
     let ctx = st.market.as_ref().expect("刚刚建好");
-    let idx_refs: Vec<&[StockBar]> = ctx.index.iter().map(|b| b.as_slice()).collect();
+    let idx_refs: Vec<(&str, &[StockBar])> =
+        ctx.index.iter().map(|(n, b)| (*n, b.as_slice())).collect();
     for (uid, strategies) in targets {
         let ai = user_ai(conn, uid)?;
         let market = match &ai {
@@ -1014,7 +1029,16 @@ pub fn preopen_check(
                 flash = Some(data.flash().unwrap_or_default());
             }
             let fl = flash.clone().unwrap_or_default();
-            for code in codes {
+            let total = codes.len();
+            for (i, code) in codes.into_iter().enumerate() {
+                // 09:25 起计划就会发出:AI 慢 / 超时把复核拖过 09:20 就停,剩下的不复核
+                if data.now().unwrap_or(now).time() >= hm(9, 20) {
+                    r.errors.push(format!(
+                        "用户 {uid} 开盘前复核到 09:20 截止,剩余 {} 只未复核",
+                        total - i
+                    ));
+                    break;
+                }
                 let items = stock_items(data, &fl, &code, after);
                 if items.is_empty() {
                     continue;
@@ -1126,7 +1150,12 @@ pub fn refresh_weights(
     let stats = ic::panel_ic(&sample, 20, 5, 250);
     let mut w = ic::derive_weights(&Weights::default_prior(), &stats, 0.2);
     let ai_cap = ai_cap_from_history(conn, data, cfg)?;
-    ic::cap_ai(&mut w, ai_cap);
+    // 达标放宽时把 AI 权重提到上限;否则只封顶
+    if ai_cap > cfg.ai_weight_cap {
+        ic::set_ai(&mut w, ai_cap);
+    } else {
+        ic::cap_ai(&mut w, ai_cap);
+    }
     let stats_json: std::collections::BTreeMap<&str, IcStat> =
         stats.iter().map(|(k, v)| (k.key(), *v)).collect();
     factor_store::put_weights(
@@ -1141,6 +1170,25 @@ pub fn refresh_weights(
 
 /// 收盘计算完成后给用户的「多因子收盘结论」:大盘档位、AI 宏观、次日计划、初筛候选。
 /// 当日无全局结论时返回 None。
+const DIGEST_MARKER: &str = "__digest__";
+
+/// 取当天的收盘结论并记为已发送;已发送过(含重启前)返回 None。
+pub fn take_digest(
+    conn: &Connection,
+    user_id: i64,
+    day: NaiveDate,
+    now: NaiveDateTime,
+) -> Result<Option<(String, String)>> {
+    if factor_store::get_ai(conn, user_id, day, DIGEST_MARKER, "close")?.is_some() {
+        return Ok(None);
+    }
+    let d = digest(conn, user_id, day)?;
+    if d.is_some() {
+        factor_store::put_ai(conn, user_id, day, DIGEST_MARKER, "close", "sent", now)?;
+    }
+    Ok(d)
+}
+
 pub fn digest(conn: &Connection, user_id: i64, day: NaiveDate) -> Result<Option<(String, String)>> {
     let Some(m) = factor_store::get_market(conn, day)? else {
         return Ok(None);
@@ -1288,6 +1336,9 @@ mod tests {
         ai_calls: usize,
         bars_calls: usize,
         index_stale: bool,
+        /// 脚本化时钟:每次 AI 调用推进 clock_step 分钟
+        clock: Option<NaiveDateTime>,
+        clock_step: i64,
     }
 
     impl Mock {
@@ -1309,6 +1360,8 @@ mod tests {
                 ai_calls: 0,
                 bars_calls: 0,
                 index_stale: false,
+                clock: None,
+                clock_step: 0,
             }
         }
         /// 先涨后连续下跌:趋势破位
@@ -1385,8 +1438,14 @@ mod tests {
                 codes: vec![],
             }])
         }
+        fn now(&mut self) -> Option<NaiveDateTime> {
+            self.clock
+        }
         fn ai(&mut self, _: &AiConfig, _: &str, _: &str) -> Result<String> {
             self.ai_calls += 1;
+            if let Some(c) = self.clock.as_mut() {
+                *c += chrono::Duration::minutes(self.clock_step);
+            }
             Ok(self.ai_reply.clone())
         }
         fn risk_flags(&mut self, _: &str) -> Result<Vec<String>> {
@@ -1780,6 +1839,95 @@ mod tests {
         assert_eq!(r.pending, 1, "{r:?}");
         assert!(r.errors[0].contains("指数"), "{r:?}");
         assert_eq!(m.bars_calls, 0);
+    }
+
+    #[test]
+    fn push_only_reminder_sent_once_while_condition_holds() {
+        let mut c = db();
+        push_cfg(&c, &["600007"], &[], false);
+        factor_strategy(&c, &[]);
+        let mut m = Mock::new();
+        m.trend_break("600007");
+        let r = compute_close(
+            &mut c,
+            &mut m,
+            &FactorCfg::default(),
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
+        assert_eq!(r.reminders.len(), 1);
+        let mut m = Mock::at(d(11, 2));
+        m.trend_break("600007");
+        let r = compute_close(
+            &mut c,
+            &mut m,
+            &FactorCfg::default(),
+            &mut FactorState::default(),
+            at(11, 2, 15, 45),
+        )
+        .unwrap();
+        assert!(r.reminders.is_empty(), "条件持续成立不重复提醒: {r:?}");
+    }
+
+    #[test]
+    fn preopen_stops_at_deadline() {
+        let mut c = db();
+        push_cfg(&c, &[], &[], true);
+        real_pos(&c, "600010");
+        real_pos(&c, "600011");
+        factor_strategy(&c, &[]);
+        let mut m = Mock::new();
+        m.ann
+            .insert("600010".into(), vec![ann("600010", "A", at(11, 1, 20, 0))]);
+        m.ann
+            .insert("600011".into(), vec![ann("600011", "B", at(11, 1, 20, 0))]);
+        m.ai_reply = veto_reply("A", false);
+        m.clock = Some(at(11, 2, 9, 12));
+        m.clock_step = 10;
+        let r = preopen_check(&mut c, &mut m, &FactorCfg::default(), at(11, 2, 9, 12)).unwrap();
+        assert_eq!(m.ai_calls, 1, "{r:?}");
+        assert!(r.errors.iter().any(|e| e.contains("09:20")), "{r:?}");
+    }
+
+    #[test]
+    fn no_factor_strategy_reports_no_targets() {
+        let mut c = db();
+        let mut m = Mock::new();
+        let r = compute_close(
+            &mut c,
+            &mut m,
+            &FactorCfg::default(),
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
+        assert!(r.no_targets);
+    }
+
+    #[test]
+    fn digest_sent_once_per_day() {
+        let mut c = db();
+        push_cfg(&c, &[], &["600005"], false);
+        factor_strategy(&c, &[]);
+        let mut m = Mock::new();
+        compute_close(
+            &mut c,
+            &mut m,
+            &cfg_always_buy(),
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
+        assert!(take_digest(&c, 1, today(), at(10, 30, 16, 0))
+            .unwrap()
+            .is_some());
+        assert!(
+            take_digest(&c, 1, today(), at(10, 30, 16, 5))
+                .unwrap()
+                .is_none(),
+            "重启后不重发"
+        );
     }
 
     #[test]

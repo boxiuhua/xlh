@@ -56,6 +56,8 @@ pub struct RealFactorData {
     universe: Option<Vec<UniverseRow>>,
     names: HashMap<String, String>,
     bars: HashMap<String, Vec<StockBar>>,
+    /// 公告按代码缓存:打分与风险否决共用,一轮只抓一次
+    ann: HashMap<String, Vec<NewsItem>>,
     flash: Option<Vec<NewsItem>>,
 }
 
@@ -68,6 +70,7 @@ impl RealFactorData {
             universe: None,
             names: HashMap::new(),
             bars: HashMap::new(),
+            ann: HashMap::new(),
             flash: None,
         }
     }
@@ -192,7 +195,16 @@ impl FactorData for RealFactorData {
     }
 
     fn announcements(&mut self, code: &str) -> Result<Vec<NewsItem>> {
-        news::fetch_announcements(code)
+        if let Some(a) = self.ann.get(code) {
+            return Ok(a.clone());
+        }
+        let a = news::fetch_announcements(code)?;
+        self.ann.insert(code.to_string(), a.clone());
+        Ok(a)
+    }
+
+    fn now(&mut self) -> Option<NaiveDateTime> {
+        Some(chrono::Local::now().naive_local())
     }
 
     fn flash(&mut self) -> Result<Vec<NewsItem>> {
@@ -216,10 +228,8 @@ impl FactorData for RealFactorData {
         if self.bars(code).map(|b| b.len() < 60).unwrap_or(false) {
             flags.push("上市不足 60 个交易日".to_string());
         }
-        flags.extend(announcement_flags(
-            &news::fetch_announcements(code).unwrap_or_default(),
-            self.today,
-        ));
+        let ann = self.announcements(code).unwrap_or_default();
+        flags.extend(announcement_flags(&ann, self.today));
         Ok(flags)
     }
 }
@@ -292,6 +302,7 @@ fn run_loop(db_path: &Path, cfg: FactorCfg, warn_days: i64, grace_days: i64) {
     };
     let mut st = FactorState::default();
     let mut weights_checked: Option<NaiveDate> = None;
+    let mut has_targets = false;
     loop {
         let now = chrono::Local::now().naive_local();
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -323,6 +334,7 @@ fn run_loop(db_path: &Path, cfg: FactorCfg, warn_days: i64, grace_days: i64) {
                             "[trade-factor] 收盘打分:计划 {} 条、无操作 {} 条、待重试 {} 条",
                             r.planned, r.idle, r.pending
                         );
+                        has_targets = !r.no_targets;
                         if close_finished(&r) {
                             st.done_for = Some(now.date());
                             if !r.skipped_closed {
@@ -334,7 +346,9 @@ fn run_loop(db_path: &Path, cfg: FactorCfg, warn_days: i64, grace_days: i64) {
                 }
             }
             // 每天收盘计算完成后检查一次是否到了月度定权
-            if st.done_for == Some(now.date()) && weights_checked != Some(now.date()) {
+            // 没有多因子策略时不定权(要抓全市场清单与 300 只 K 线)
+            if st.done_for == Some(now.date()) && weights_checked != Some(now.date()) && has_targets
+            {
                 weights_checked = Some(now.date());
                 match factor_signals::refresh_weights(&conn, &mut data, &cfg, now) {
                     Ok(true) => println!("[trade-factor] 因子权重已按 IC 检验更新"),
@@ -363,7 +377,7 @@ fn send_digests(conn: &rusqlite::Connection, n: &dyn Notifier, day: NaiveDate) {
         if !has_factor {
             continue;
         }
-        match factor_signals::digest(conn, uid, day) {
+        match factor_signals::take_digest(conn, uid, day, chrono::Local::now().naive_local()) {
             Ok(Some((t, md))) => send(conn, n, &[(uid, t, md)]),
             Ok(None) => {}
             Err(e) => eprintln!("[trade-factor] 用户 {uid} 收盘结论生成失败: {e:#}"),
@@ -392,6 +406,38 @@ mod tests {
             bps: None,
             eps: None,
         }
+    }
+
+    #[test]
+    fn announcements_are_cached_for_risk_flags() {
+        let today = d(2026, 10, 30);
+        let mut data = RealFactorData::new(FactorCfg::default(), today);
+        let bars: Vec<StockBar> = (0..100)
+            .map(|i| StockBar {
+                date: today - chrono::Duration::days(100 - i),
+                open: 1.0,
+                high: 1.0,
+                low: 1.0,
+                close: 1.0,
+                volume: 1.0,
+                adj_close: 1.0,
+            })
+            .collect();
+        data.bars.insert(secid_of("600000").cache_key(), bars);
+        data.ann.insert(
+            "600000".into(),
+            vec![NewsItem {
+                id: "ann:x".into(),
+                title: "关于股东减持股份计划的预披露公告".into(),
+                summary: String::new(),
+                time: today.and_hms_opt(18, 0, 0).unwrap(),
+                kind: NewsKind::Announcement,
+                codes: vec![],
+            }],
+        );
+        let f = data.risk_flags("600000").unwrap();
+        assert!(f.iter().any(|x| x.contains("减持")), "{f:?}");
+        assert_eq!(data.announcements("600000").unwrap().len(), 1);
     }
 
     #[test]
