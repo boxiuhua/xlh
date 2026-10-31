@@ -68,7 +68,13 @@ pub fn validate_config(cfg: &AiConfig) -> Result<()> {
 }
 
 /// 通用对话调用:校验配置 → chat/completions → 返回正文。
-pub fn chat(cfg: &AiConfig, system: &str, user: &str, max_tokens: u32, temperature: f64) -> Result<String> {
+pub fn chat(
+    cfg: &AiConfig,
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+    temperature: f64,
+) -> Result<String> {
     validate_config(cfg)?;
     if !cfg.enabled {
         return Err(anyhow!("AI 分析尚未启用，请先在模型配置中启用并保存"));

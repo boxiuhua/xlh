@@ -101,10 +101,7 @@ pub fn assess(
         let before = breadth_series[breadth_series.len() - 6];
         if last < 0.30 && last < before {
             level -= 1;
-            notes.push(format!(
-                "市场宽度 {:.0}% 且走低,下调一档",
-                last * 100.0
-            ));
+            notes.push(format!("市场宽度 {:.0}% 且走低,下调一档", last * 100.0));
         }
     }
     if let Some(r) = amount_ratio {
@@ -147,7 +144,11 @@ pub fn breadth(sample: &[&[StockBar]]) -> Vec<f64> {
                 if i + 1 < 20 {
                     continue;
                 }
-                let ma = bars[i + 1 - 20..=i].iter().map(|b| b.adj_close).sum::<f64>() / 20.0;
+                let ma = bars[i + 1 - 20..=i]
+                    .iter()
+                    .map(|b| b.adj_close)
+                    .sum::<f64>()
+                    / 20.0;
                 total += 1;
                 if bars[i].adj_close > ma {
                     above += 1;
@@ -194,15 +195,24 @@ mod tests {
     #[test]
     fn macro_ai_cannot_exceed_bounds() {
         let (a, b) = (rising(), rising());
-        assert_eq!(assess(&[&a, &b], &[], None, Some(2.0)).regime, Regime::Offense);
+        assert_eq!(
+            assess(&[&a, &b], &[], None, Some(2.0)).regime,
+            Regime::Offense
+        );
         let (c, d) = (falling(), falling());
-        assert_eq!(assess(&[&c, &d], &[], None, Some(-2.0)).regime, Regime::Defense);
+        assert_eq!(
+            assess(&[&c, &d], &[], None, Some(-2.0)).regime,
+            Regime::Defense
+        );
     }
 
     #[test]
     fn shrinking_volume_in_weak_market_downgrades() {
         let (a, b) = (rising(), falling());
-        assert_eq!(assess(&[&a, &b], &[], Some(0.7), None).regime, Regime::Defense);
+        assert_eq!(
+            assess(&[&a, &b], &[], Some(0.7), None).regime,
+            Regime::Defense
+        );
     }
 
     #[test]

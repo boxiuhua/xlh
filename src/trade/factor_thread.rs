@@ -22,7 +22,8 @@ pub fn pit_annual(reports: &[FinReport], today: NaiveDate) -> Option<&FinReport>
     fundamentals::annuals(reports)
         .into_iter()
         .filter(|r| {
-            NaiveDate::from_ymd_opt(r.date.year() + 1, 4, 30).is_some_and(|deadline| deadline < today)
+            NaiveDate::from_ymd_opt(r.date.year() + 1, 4, 30)
+                .is_some_and(|deadline| deadline < today)
         })
         .max_by_key(|r| r.date)
 }
@@ -34,9 +35,9 @@ pub fn compute_due(now: NaiveDateTime, cfg: &FactorCfg, st: &FactorState) -> boo
         && t >= hm(cfg.compute_hour, cfg.compute_minute)
         && t < hm(cfg.cutoff_hour, 0)
         && st.done_for != Some(now.date())
-        && st.last_attempt.is_none_or(|a| {
-            a.date() != now.date() || (now - a).num_minutes() >= cfg.retry_minutes
-        })
+        && st
+            .last_attempt
+            .is_none_or(|a| a.date() != now.date() || (now - a).num_minutes() >= cfg.retry_minutes)
 }
 
 fn secid_of(code: &str) -> Secid {
@@ -144,7 +145,10 @@ impl FactorData for RealFactorData {
                 industry: r.industry,
             })
             .collect();
-        self.names = out.iter().map(|r| (r.code.clone(), r.name.clone())).collect();
+        self.names = out
+            .iter()
+            .map(|r| (r.code.clone(), r.name.clone()))
+            .collect();
         self.universe = Some(out.clone());
         Ok(out)
     }
@@ -221,10 +225,11 @@ impl FactorData for RealFactorData {
 pub fn announcement_flags(items: &[NewsItem], today: NaiveDate) -> Vec<String> {
     let within = |n: &NewsItem, days: i64| (today - n.time.date()).num_days() <= days;
     let mut flags = Vec::new();
-    if let Some(n) = items
-        .iter()
-        .find(|n| within(n, 5) && n.title.contains("减持") && (n.title.contains("计划") || n.title.contains("预披露")))
-    {
+    if let Some(n) = items.iter().find(|n| {
+        within(n, 5)
+            && n.title.contains("减持")
+            && (n.title.contains("计划") || n.title.contains("预披露"))
+    }) {
         flags.push(format!("近 5 日减持预披露:{}", n.title));
     }
     if let Some(n) = items.iter().find(|n| {
@@ -268,7 +273,10 @@ fn run_loop(db_path: &Path, cfg: FactorCfg, warn_days: i64, grace_days: i64) {
             }
         }
     };
-    println!("多因子线程已启动(收盘后 {:02}:{:02} 起计算)", cfg.compute_hour, cfg.compute_minute);
+    println!(
+        "多因子线程已启动(收盘后 {:02}:{:02} 起计算)",
+        cfg.compute_hour, cfg.compute_minute
+    );
     let notifier = PushNotifier {
         warn_days,
         grace_days,
@@ -397,8 +405,18 @@ mod tests {
         assert!(compute_due(at(15, 55), &cfg, &st));
         st.done_for = Some(d(2026, 10, 30));
         assert!(!compute_due(at(16, 30), &cfg, &st));
-        assert!(!compute_due(d(2026, 10, 31).and_hms_opt(16, 0, 0).unwrap(), &cfg, &FactorState::default()), "周六");
-        assert!(!compute_due(at(21, 0), &cfg, &FactorState::default()), "截止后");
+        assert!(
+            !compute_due(
+                d(2026, 10, 31).and_hms_opt(16, 0, 0).unwrap(),
+                &cfg,
+                &FactorState::default()
+            ),
+            "周六"
+        );
+        assert!(
+            !compute_due(at(21, 0), &cfg, &FactorState::default()),
+            "截止后"
+        );
     }
 
     #[test]

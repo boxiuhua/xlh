@@ -312,7 +312,10 @@ fn build_market(
     let mut sample_scores: Vec<f64> = scored.iter().map(|(_, s)| s.score).collect();
     sample_scores.sort_by(|a, b| a.total_cmp(b));
     let mean = sample_scores.iter().sum::<f64>() / sample_scores.len() as f64;
-    let sample_sd = (sample_scores.iter().map(|x| (x - mean).powi(2)).sum::<f64>()
+    let sample_sd = (sample_scores
+        .iter()
+        .map(|x| (x - mean).powi(2))
+        .sum::<f64>()
         / sample_scores.len() as f64)
         .sqrt();
 
@@ -486,7 +489,15 @@ fn stock_ai(
         Ok(reply) => ai_judge::parse_stock(&reply, items),
         Err(e) => StockVerdict::void(&format!("调用失败:{e:#}")),
     };
-    factor_store::put_ai(conn, user_id, today, code, phase, &serde_json::to_string(&v)?, now)?;
+    factor_store::put_ai(
+        conn,
+        user_id,
+        today,
+        code,
+        phase,
+        &serde_json::to_string(&v)?,
+        now,
+    )?;
     Ok((Some(v), None))
 }
 
@@ -588,13 +599,19 @@ fn score_code(
         if now.time() >= hm(cfg.no_bar_idle_hour, 0)
             && calendar::day_status(conn, today)? == Some(true)
         {
-            plans::insert_plan(conn, &base(PlanStatus::Idle, "当日无 K 线(停牌?)".into()), now)?;
+            plans::insert_plan(
+                conn,
+                &base(PlanStatus::Idle, "当日无 K 线(停牌?)".into()),
+                now,
+            )?;
             return Ok(Outcome::Idle);
         }
         return Ok(Outcome::Pending);
     }
     let uni = ctx.universe.get(code);
-    let name = uni.map(|u| u.name.clone()).unwrap_or_else(|| code.to_string());
+    let name = uni
+        .map(|u| u.name.clone())
+        .unwrap_or_else(|| code.to_string());
     let industry = uni.and_then(|u| u.industry.clone());
 
     let mut vals = compute::bar_factors(&bars);
@@ -622,8 +639,9 @@ fn score_code(
         }
     }
     let items = stock_items(data, &ctx.flash, code, now - chrono::Duration::days(3));
-    let (verdict, ai_note) =
-        stock_ai(conn, data, cfg, u.user_id, u.ai, code, &name, &items, "close", now)?;
+    let (verdict, ai_note) = stock_ai(
+        conn, data, cfg, u.user_id, u.ai, code, &name, &items, "close", now,
+    )?;
     let live = verdict.as_ref().filter(|v| !v.is_void());
     if let Some(v) = live {
         vals.insert(FactorId::AiSentiment, v.sentiment);
@@ -843,7 +861,11 @@ fn prev_trading_day(conn: &Connection, day: NaiveDate) -> Result<NaiveDate> {
 const PREOPEN_MARKER: &str = "__preopen__";
 
 /// AI 情绪的历史检验 → AI 权重上限。不足 60 个打分日沿用配置上限。
-fn ai_cap_from_history(conn: &Connection, data: &mut dyn FactorData, cfg: &FactorCfg) -> Result<f64> {
+fn ai_cap_from_history(
+    conn: &Connection,
+    data: &mut dyn FactorData,
+    cfg: &FactorCfg,
+) -> Result<f64> {
     let mut stmt =
         conn.prepare("SELECT code, basis_date, ai FROM trade_factor_scores WHERE ai IS NOT NULL")?;
     let rows: Vec<(String, String, String)> = stmt
@@ -944,7 +966,11 @@ pub fn preopen_check(
                 };
                 let why = format!(
                     "开盘前 AI {}({}):{}",
-                    if v.force_sell { "重大利空" } else { "否决" },
+                    if v.force_sell {
+                        "重大利空"
+                    } else {
+                        "否决"
+                    },
                     v.event_type,
                     v.summary
                 );
@@ -1061,7 +1087,10 @@ pub fn digest(conn: &Connection, user_id: i64, day: NaiveDate) -> Result<Option<
     }
     if let Some(j) = factor_store::get_ai(conn, user_id, day, "market", "close")? {
         if let Ok(Some(v)) = serde_json::from_str::<Option<MarketVerdict>>(&j) {
-            md.push_str(&format!("- AI 宏观政策:{}(评分 {:+.1})\n", v.summary, v.market));
+            md.push_str(&format!(
+                "- AI 宏观政策:{}(评分 {:+.1})\n",
+                v.summary, v.market
+            ));
             if !v.industries.is_empty() {
                 let inds: Vec<String> = v
                     .industries
@@ -1241,7 +1270,9 @@ mod tests {
         fn index_bars(&mut self, _: &str) -> Result<Vec<StockBar>> {
             Ok(weekday_bars(
                 self.last,
-                &(0..150).map(|i| 3000.0 + i as f64 * 5.0).collect::<Vec<_>>(),
+                &(0..150)
+                    .map(|i| 3000.0 + i as f64 * 5.0)
+                    .collect::<Vec<_>>(),
             ))
         }
         fn flow10(&mut self, _: &str) -> Result<Option<f64>> {
@@ -1365,7 +1396,10 @@ mod tests {
         let sid = factor_strategy(&c, &["600014"]);
         let s = store::get_strategy(&c, 1, sid).unwrap().unwrap();
         let pool = core_pool(&c, 1, &s).unwrap();
-        assert_eq!(pool.codes, vec!["600010", "600011", "600012", "600013", "600014"]);
+        assert_eq!(
+            pool.codes,
+            vec!["600010", "600011", "600012", "600013", "600014"]
+        );
         assert!(pool.held["600010"].calibrated);
         assert_eq!(pool.held["600010"].qty, 1000);
         assert!(!pool.held["600011"].calibrated);
@@ -1378,18 +1412,30 @@ mod tests {
         push_cfg(&c, &[], &["600005"], false);
         factor_strategy(&c, &[]);
         let mut m = Mock::new();
-        let r = compute_close(&mut c, &mut m, &cfg_always_buy(), &mut FactorState::default(), at(10, 30, 15, 45))
-            .unwrap();
+        let r = compute_close(
+            &mut c,
+            &mut m,
+            &cfg_always_buy(),
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
         assert_eq!(r.planned, 1, "{r:?}");
         let rows = plan_rows(&c);
         assert_eq!(rows[0].1, "planned");
         assert_eq!(rows[0].2.as_deref(), Some("buy"));
-        assert!(rows[0].3.contains("触发因子") && rows[0].3.contains("综合分"), "{}", rows[0].3);
+        assert!(
+            rows[0].3.contains("触发因子") && rows[0].3.contains("综合分"),
+            "{}",
+            rows[0].3
+        );
         let cash: f64 = c
             .query_row("SELECT cash FROM trade_strategy_plans", [], |r| r.get(0))
             .unwrap();
         assert_eq!(cash, 20_000.0, "大盘进攻档系数 1.0");
-        assert!(factor_store::get_factor_score(&c, 1, "600005", today()).unwrap().is_some());
+        assert!(factor_store::get_factor_score(&c, 1, "600005", today())
+            .unwrap()
+            .is_some());
         assert!(factor_store::get_market(&c, today()).unwrap().is_some());
     }
 
@@ -1401,10 +1447,24 @@ mod tests {
         let mut m = Mock::new();
         m.stale.insert("600006".into());
         let mut st = FactorState::default();
-        let r = compute_close(&mut c, &mut m, &cfg_always_buy(), &mut st, at(10, 30, 15, 45)).unwrap();
+        let r = compute_close(
+            &mut c,
+            &mut m,
+            &cfg_always_buy(),
+            &mut st,
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
         assert_eq!((r.pending, r.planned, r.idle), (1, 0, 0), "{r:?}");
         calendar::mark_day(&c, today(), true, at(10, 30, 9, 30)).unwrap();
-        let r = compute_close(&mut c, &mut m, &cfg_always_buy(), &mut st, at(10, 30, 17, 30)).unwrap();
+        let r = compute_close(
+            &mut c,
+            &mut m,
+            &cfg_always_buy(),
+            &mut st,
+            at(10, 30, 17, 30),
+        )
+        .unwrap();
         assert_eq!((r.pending, r.idle), (0, 1), "{r:?}");
         assert!(plan_rows(&c)[0].3.contains("当日无 K 线"));
     }
@@ -1415,9 +1475,19 @@ mod tests {
         push_cfg(&c, &[], &["600005"], false);
         factor_strategy(&c, &[]);
         let mut m = Mock::new();
-        compute_close(&mut c, &mut m, &cfg_always_buy(), &mut FactorState::default(), at(10, 30, 15, 45))
-            .unwrap();
-        assert!(plan_rows(&c)[0].3.contains("AI 时事未参与"), "{}", plan_rows(&c)[0].3);
+        compute_close(
+            &mut c,
+            &mut m,
+            &cfg_always_buy(),
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
+        assert!(
+            plan_rows(&c)[0].3.contains("AI 时事未参与"),
+            "{}",
+            plan_rows(&c)[0].3
+        );
         assert_eq!(m.ai_calls, 0);
     }
 
@@ -1427,13 +1497,22 @@ mod tests {
         push_cfg(&c, &[], &["600005", "600007"], true);
         factor_strategy(&c, &[]);
         let mut m = Mock::new();
-        m.ann.insert("600005".into(), vec![ann("600005", "A", at(10, 30, 12, 0))]);
-        m.ann.insert("600007".into(), vec![ann("600007", "B", at(10, 30, 12, 0))]);
+        m.ann
+            .insert("600005".into(), vec![ann("600005", "A", at(10, 30, 12, 0))]);
+        m.ann
+            .insert("600007".into(), vec![ann("600007", "B", at(10, 30, 12, 0))]);
         let cfg = FactorCfg {
             ai_daily_cap: 2,
             ..cfg_always_buy()
         };
-        compute_close(&mut c, &mut m, &cfg, &mut FactorState::default(), at(10, 30, 15, 45)).unwrap();
+        compute_close(
+            &mut c,
+            &mut m,
+            &cfg,
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
         assert_eq!(m.ai_calls, 2, "市场 1 次 + 个股 1 次后封顶");
     }
 
@@ -1447,8 +1526,14 @@ mod tests {
         let mut p: Vec<f64> = (0..140).map(|i| 10.0 + i as f64 * 0.05).collect();
         p.extend((0..10).map(|i| 16.9 - i as f64 * 0.4));
         m.bars.insert("600007".into(), weekday_bars(today(), &p));
-        let r = compute_close(&mut c, &mut m, &FactorCfg::default(), &mut FactorState::default(), at(10, 30, 15, 45))
-            .unwrap();
+        let r = compute_close(
+            &mut c,
+            &mut m,
+            &FactorCfg::default(),
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
         assert_eq!(r.reminders.len(), 1, "{r:?}");
         assert!(r.reminders[0].1.contains("卖出提醒"));
         assert_eq!(plan_rows(&c)[0].1, "idle");
@@ -1460,11 +1545,26 @@ mod tests {
         push_cfg(&c, &[], &["600005"], true);
         factor_strategy(&c, &[]);
         let mut m = Mock::new();
-        m.ann.insert("600005".into(), vec![ann("600005", "A", at(10, 30, 12, 0))]);
+        m.ann
+            .insert("600005".into(), vec![ann("600005", "A", at(10, 30, 12, 0))]);
         let cfg = cfg_always_buy();
-        let r1 = compute_close(&mut c, &mut m, &cfg, &mut FactorState::default(), at(10, 30, 15, 45)).unwrap();
+        let r1 = compute_close(
+            &mut c,
+            &mut m,
+            &cfg,
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
         let calls = m.ai_calls;
-        let r2 = compute_close(&mut c, &mut m, &cfg, &mut FactorState::default(), at(10, 30, 16, 45)).unwrap();
+        let r2 = compute_close(
+            &mut c,
+            &mut m,
+            &cfg,
+            &mut FactorState::default(),
+            at(10, 30, 16, 45),
+        )
+        .unwrap();
         assert_eq!(r1.planned, 1);
         assert_eq!((r2.planned, r2.idle), (0, 0));
         assert_eq!(m.ai_calls, calls, "AI 结果走缓存");
@@ -1475,8 +1575,14 @@ mod tests {
         let mut c = db();
         factor_strategy(&c, &[]);
         let mut m = Mock::new();
-        let r = compute_close(&mut c, &mut m, &FactorCfg::default(), &mut FactorState::default(), at(10, 31, 15, 45))
-            .unwrap();
+        let r = compute_close(
+            &mut c,
+            &mut m,
+            &FactorCfg::default(),
+            &mut FactorState::default(),
+            at(10, 31, 15, 45),
+        )
+        .unwrap();
         assert!(r.skipped_closed);
     }
 
@@ -1493,10 +1599,17 @@ mod tests {
         push_cfg(&c, &[], &["600005"], true);
         factor_strategy(&c, &[]);
         let mut m = Mock::new();
-        compute_close(&mut c, &mut m, &cfg_always_buy(), &mut FactorState::default(), at(10, 30, 15, 45))
-            .unwrap();
+        compute_close(
+            &mut c,
+            &mut m,
+            &cfg_always_buy(),
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
         assert_eq!(plans::due_plans(&c, d(11, 2)).unwrap().len(), 1);
-        m.ann.insert("600005".into(), vec![ann("600005", "N", at(11, 1, 20, 0))]);
+        m.ann
+            .insert("600005".into(), vec![ann("600005", "N", at(11, 1, 20, 0))]);
         m.ai_reply = veto_reply("N", false);
         let r = preopen_check(&mut c, &mut m, &FactorCfg::default(), at(11, 2, 8, 45)).unwrap();
         assert!(r.ran);
@@ -1511,7 +1624,8 @@ mod tests {
         real_pos(&c, "600010");
         factor_strategy(&c, &[]);
         let mut m = Mock::new();
-        m.ann.insert("600010".into(), vec![ann("600010", "F", at(11, 1, 20, 0))]);
+        m.ann
+            .insert("600010".into(), vec![ann("600010", "F", at(11, 1, 20, 0))]);
         m.ai_reply = veto_reply("F", true);
         let r = preopen_check(&mut c, &mut m, &FactorCfg::default(), at(11, 2, 8, 45)).unwrap();
         assert_eq!(r.risk_sells, 1, "{r:?}");
@@ -1532,12 +1646,21 @@ mod tests {
         push_cfg(&c, &[], &["600005"], false);
         factor_strategy(&c, &[]);
         let mut m = Mock::new();
-        compute_close(&mut c, &mut m, &cfg_always_buy(), &mut FactorState::default(), at(10, 30, 15, 45))
-            .unwrap();
+        compute_close(
+            &mut c,
+            &mut m,
+            &cfg_always_buy(),
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
         let (title, md) = digest(&c, 1, today()).unwrap().unwrap();
         assert!(title.contains("多因子收盘结论"), "{title}");
         assert!(md.contains("大盘") && md.contains("进攻"), "{md}");
-        assert!(md.contains("次日计划") && md.contains("买入 600005"), "{md}");
+        assert!(
+            md.contains("次日计划") && md.contains("买入 600005"),
+            "{md}"
+        );
         assert!(md.contains("初筛候选"), "{md}");
         assert!(!md.contains("建议买入"), "{md}");
     }

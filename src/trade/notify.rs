@@ -214,8 +214,13 @@ mod tests {
 - 触发因子:
   · 主力资金 +1.2";
         let (_, md) = super::render_new_ticket(&ticket(0), reason, None);
-        assert!(md.contains("- 触发依据:
-- 综合分 +1.42"), "{md}");
+        assert!(
+            md.contains(
+                "- 触发依据:
+- 综合分 +1.42"
+            ),
+            "{md}"
+        );
         assert!(!md.contains("理由:- 综合分"), "{md}");
         let (_, md) = super::render_new_ticket(&ticket(0), "单行", None);
         assert!(md.contains("- 理由:单行"), "{md}");

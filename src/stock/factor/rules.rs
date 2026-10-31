@@ -152,13 +152,19 @@ pub fn decide(input: &RuleInput) -> Action {
         .days_since_last_sell
         .is_some_and(|d| d < cfg.rebuy_cooldown_days)
     {
-        return Action::Idle(format!("卖出后冷却({} 个交易日内不再买入)", cfg.rebuy_cooldown_days));
+        return Action::Idle(format!(
+            "卖出后冷却({} 个交易日内不再买入)",
+            cfg.rebuy_cooldown_days
+        ));
     }
     if !input.veto.reasons.is_empty() {
         return Action::Idle(format!("否决:{}", input.veto.reasons.join(";")));
     }
     if input.pct < cfg.buy_pct {
-        return Action::Idle(format!("综合分未达买入线(样本分位 {:.0}%)", input.pct * 100.0));
+        return Action::Idle(format!(
+            "综合分未达买入线(样本分位 {:.0}%)",
+            input.pct * 100.0
+        ));
     }
     if input.regime == Regime::Defense
         && input.scored.score < input.buy_score_th + cfg.defense_boost * input.sample_sd
@@ -167,7 +173,10 @@ pub fn decide(input: &RuleInput) -> Action {
     }
     Action::Buy {
         multiplier: input.regime.multiplier(),
-        why: format!("综合分进入样本前 {:.0}%", ((1.0 - input.pct) * 100.0).max(1.0)),
+        why: format!(
+            "综合分进入样本前 {:.0}%",
+            ((1.0 - input.pct) * 100.0).max(1.0)
+        ),
     }
 }
 

@@ -131,11 +131,7 @@ pub fn panel_ic(
 /// IC 定权:覆盖到的样本因子(n ≥ 12)按 |IC_IR| 在本组「原先分给它们的预算」内重分,
 /// 方向取 IC 均值符号,|IC_IR| < min_ir 置 0;未覆盖因子保持先验;
 /// 某组覆盖部分全部归零时,释放的预算按比例分给其余非零权重。
-pub fn derive_weights(
-    prior: &Weights,
-    stats: &BTreeMap<FactorId, IcStat>,
-    min_ir: f64,
-) -> Weights {
+pub fn derive_weights(prior: &Weights, stats: &BTreeMap<FactorId, IcStat>, min_ir: f64) -> Weights {
     let mut out = prior.clone();
     let mut freed = 0.0;
     for (_, ids) in GROUPS {
@@ -194,12 +190,11 @@ pub fn cap_ai(w: &mut Weights, cap: f64) {
     }
     let excess = ai.abs() - cap;
     w.0.insert(FactorId::AiSentiment, ai.signum() * cap);
-    let others: f64 = w
-        .0
-        .iter()
-        .filter(|(id, _)| **id != FactorId::AiSentiment)
-        .map(|(_, v)| v.abs())
-        .sum();
+    let others: f64 =
+        w.0.iter()
+            .filter(|(id, _)| **id != FactorId::AiSentiment)
+            .map(|(_, v)| v.abs())
+            .sum();
     if others <= 0.0 {
         return;
     }
@@ -297,7 +292,10 @@ mod tests {
         assert!((g - 0.25).abs() < 1e-9);
         assert!((w.0[&FactorId::Mom60x5] - 0.125).abs() < 1e-9);
         // 未覆盖因子保持先验
-        assert_eq!(w.0[&FactorId::Flow10], Weights::default_prior().0[&FactorId::Flow10]);
+        assert_eq!(
+            w.0[&FactorId::Flow10],
+            Weights::default_prior().0[&FactorId::Flow10]
+        );
     }
 
     #[test]

@@ -100,7 +100,12 @@ pub fn parse_flash(body: &str) -> Result<Vec<NewsItem>> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let summary: String = n["summary"].as_str().unwrap_or("").chars().take(200).collect();
+            let summary: String = n["summary"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(200)
+                .collect();
             Some(NewsItem {
                 id: format!("flash:{code}"),
                 title,

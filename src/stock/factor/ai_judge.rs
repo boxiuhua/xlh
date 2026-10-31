@@ -102,7 +102,11 @@ fn json_body(reply: &str) -> Option<serde_json::Value> {
 fn evidence_ok(v: &serde_json::Value, items: &[NewsItem]) -> Result<Vec<String>, &'static str> {
     let ev: Vec<String> = v["evidence"]
         .as_array()
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     if ev.is_empty() {
         return Err("未引用证据");
@@ -149,7 +153,11 @@ pub fn parse_stock(reply: &str, items: &[NewsItem]) -> StockVerdict {
     out
 }
 
-pub fn parse_market(reply: &str, items: &[NewsItem], industries: &[String]) -> Option<MarketVerdict> {
+pub fn parse_market(
+    reply: &str,
+    items: &[NewsItem],
+    industries: &[String],
+) -> Option<MarketVerdict> {
     let v = json_body(reply)?;
     let evidence = evidence_ok(&v, items).ok()?;
     let inds = v["industries"]

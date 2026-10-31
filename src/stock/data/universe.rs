@@ -127,7 +127,10 @@ pub fn parse_snapshot_page(body: &str) -> Result<(Vec<Listing>, usize)> {
             market_cap: d.market_cap,
             pe_ttm: d.pe_ttm,
             pb_mrq: d.pb_mrq,
-            industry: d.board_name.map(|b| b.trim().to_string()).filter(|b| !b.is_empty()),
+            industry: d
+                .board_name
+                .map(|b| b.trim().to_string())
+                .filter(|b| !b.is_empty()),
         })
         .collect();
     Ok((out, count))
@@ -596,7 +599,10 @@ mod tests {
         let mut rows = back.clone();
         rows[0].industry = Some("白酒Ⅱ".into());
         write_csv(&tmp, &rows).unwrap();
-        assert_eq!(read_csv(&tmp).unwrap()[0].industry.as_deref(), Some("白酒Ⅱ"));
+        assert_eq!(
+            read_csv(&tmp).unwrap()[0].industry.as_deref(),
+            Some("白酒Ⅱ")
+        );
         let _ = std::fs::remove_file(&tmp);
     }
 

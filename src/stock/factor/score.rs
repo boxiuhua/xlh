@@ -35,11 +35,30 @@ pub struct Scored {
 
 /// 组定义:(组预算, 组内因子)。IC 定权时按组保持预算。
 pub const GROUPS: [(f64, &[FactorId]); 6] = [
-    (0.25, &[FactorId::Mom60x5, FactorId::MaAlign, FactorId::HighDist120]),
+    (
+        0.25,
+        &[FactorId::Mom60x5, FactorId::MaAlign, FactorId::HighDist120],
+    ),
     (0.15, &[FactorId::Flow10]),
     (0.20, &[FactorId::IndustryRs, FactorId::Policy]),
-    (0.15, &[FactorId::ValuePe, FactorId::ValuePb, FactorId::Roe, FactorId::Growth]),
-    (0.10, &[FactorId::Rev5, FactorId::TurnoverHeat, FactorId::Vol20, FactorId::Max20]),
+    (
+        0.15,
+        &[
+            FactorId::ValuePe,
+            FactorId::ValuePb,
+            FactorId::Roe,
+            FactorId::Growth,
+        ],
+    ),
+    (
+        0.10,
+        &[
+            FactorId::Rev5,
+            FactorId::TurnoverHeat,
+            FactorId::Vol20,
+            FactorId::Max20,
+        ],
+    ),
     (0.15, &[FactorId::AiSentiment]),
 ];
 

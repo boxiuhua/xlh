@@ -242,16 +242,28 @@ fn validate_factor(f: &FactorCfg) -> Result<()> {
     }
     let compute = f.compute_hour * 60 + f.compute_minute;
     if compute < 15 * 60 {
-        return bad(format!("收盘后才能计算,compute 须不早于 15:00,当前 {:02}:{:02}", f.compute_hour, f.compute_minute));
+        return bad(format!(
+            "收盘后才能计算,compute 须不早于 15:00,当前 {:02}:{:02}",
+            f.compute_hour, f.compute_minute
+        ));
     }
     if f.cutoff_hour > 23 || f.cutoff_hour * 60 <= compute {
-        return bad(format!("cutoff_hour 须在 0..=23 且晚于开始计算时刻,当前 {}", f.cutoff_hour));
+        return bad(format!(
+            "cutoff_hour 须在 0..=23 且晚于开始计算时刻,当前 {}",
+            f.cutoff_hour
+        ));
     }
     if f.no_bar_idle_hour > 23 || f.no_bar_idle_hour * 60 <= compute {
-        return bad(format!("no_bar_idle_hour 须晚于开始计算时刻,当前 {}", f.no_bar_idle_hour));
+        return bad(format!(
+            "no_bar_idle_hour 须晚于开始计算时刻,当前 {}",
+            f.no_bar_idle_hour
+        ));
     }
     if !(1..=120).contains(&f.retry_minutes) {
-        return bad(format!("retry_minutes 须在 1..=120,当前 {}", f.retry_minutes));
+        return bad(format!(
+            "retry_minutes 须在 1..=120,当前 {}",
+            f.retry_minutes
+        ));
     }
     if f.preopen_hour * 60 + f.preopen_minute >= 9 * 60 + 15 {
         return bad("开盘前复核须早于 09:15".into());
@@ -269,19 +281,31 @@ fn validate_factor(f: &FactorCfg) -> Result<()> {
         return bad("min_hold_days / rebuy_cooldown_days 须 ≥ 0".into());
     }
     if !(f.defense_boost.is_finite() && (0.0..=3.0).contains(&f.defense_boost)) {
-        return bad(format!("defense_boost 须在 [0, 3],当前 {}", f.defense_boost));
+        return bad(format!(
+            "defense_boost 须在 [0, 3],当前 {}",
+            f.defense_boost
+        ));
     }
     if !(0.0..=0.5).contains(&f.ai_weight_cap) {
-        return bad(format!("ai_weight_cap 须在 [0, 0.5],当前 {}", f.ai_weight_cap));
+        return bad(format!(
+            "ai_weight_cap 须在 [0, 0.5],当前 {}",
+            f.ai_weight_cap
+        ));
     }
     if !(100..=2000).contains(&f.sample_size) {
-        return bad(format!("sample_size 须在 100..=2000,当前 {}", f.sample_size));
+        return bad(format!(
+            "sample_size 须在 100..=2000,当前 {}",
+            f.sample_size
+        ));
     }
     if f.screen_top_n > 100 {
         return bad(format!("screen_top_n 须 ≤ 100,当前 {}", f.screen_top_n));
     }
     if f.fetch_interval_ms > 10_000 {
-        return bad(format!("fetch_interval_ms 须 ≤ 10000,当前 {}", f.fetch_interval_ms));
+        return bad(format!(
+            "fetch_interval_ms 须 ≤ 10000,当前 {}",
+            f.fetch_interval_ms
+        ));
     }
     Ok(())
 }
@@ -923,9 +947,12 @@ mod tests {
     fn factor_cfg_defaults_valid() {
         let cfg = from_toml_str("").unwrap();
         assert_eq!(cfg.factor, FactorCfg::default());
-        let cfg = from_toml_str("[trade.factor]
+        let cfg = from_toml_str(
+            "[trade.factor]
 buy_pct = 0.95
-ai_daily_cap = 10").unwrap();
+ai_daily_cap = 10",
+        )
+        .unwrap();
         assert_eq!((cfg.factor.buy_pct, cfg.factor.ai_daily_cap), (0.95, 10));
     }
 

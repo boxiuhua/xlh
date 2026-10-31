@@ -52,10 +52,7 @@ pub fn bar_factors(bars: &[StockBar]) -> FactorValues {
         let m = mean(&r);
         let var = r.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (r.len() - 1) as f64;
         f.insert(FactorId::Vol20, var.sqrt());
-        f.insert(
-            FactorId::Max20,
-            r.iter().cloned().fold(f64::MIN, f64::max),
-        );
+        f.insert(FactorId::Max20, r.iter().cloned().fold(f64::MIN, f64::max));
     }
     f
 }

@@ -87,11 +87,24 @@ fn build(inp: &ReasonInput, n_factors: usize, ai_len: usize, n_titles: usize) ->
         .scored
         .contributions
         .iter()
-        .filter(|c| if buying { favor(c) > 0.0 } else { favor(c) < 0.0 })
+        .filter(|c| {
+            if buying {
+                favor(c) > 0.0
+            } else {
+                favor(c) < 0.0
+            }
+        })
         .take(n_factors)
         .collect();
     if !picked.is_empty() {
-        lines.push(if buying { "- 触发因子:" } else { "- 转弱因子:" }.to_string());
+        lines.push(
+            if buying {
+                "- 触发因子:"
+            } else {
+                "- 转弱因子:"
+            }
+            .to_string(),
+        );
         lines.extend(picked.iter().map(|c| factor_line(c)));
     }
     if !inp.risks.is_empty() {
@@ -225,7 +238,10 @@ mod tests {
         assert!(r.contains("综合分 +1.42"), "{r}");
         assert!(r.contains("中性") && r.contains("0.6"), "{r}");
         assert!(r.contains("触发因子"), "{r}");
-        assert!(r.contains("行业政策") && r.contains("主力资金") && r.contains("中期动量"), "{r}");
+        assert!(
+            r.contains("行业政策") && r.contains("主力资金") && r.contains("中期动量"),
+            "{r}"
+        );
         assert!(!r.contains("波动率 "), "不利因子不列入触发因子: {r}");
         assert!(r.contains("6.2%"), "资金说明带单位: {r}");
         assert!(r.contains("估值分位 82%"));
@@ -290,7 +306,9 @@ mod tests {
         let s = scored();
         let mut v = verdict();
         v.summary = "很长的摘要".repeat(200);
-        let titles: Vec<String> = (0..30).map(|i| format!("标题{i}{}", "长".repeat(30))).collect();
+        let titles: Vec<String> = (0..30)
+            .map(|i| format!("标题{i}{}", "长".repeat(30)))
+            .collect();
         let r = plan_reason(
             &ReasonInput {
                 action: &a,
@@ -311,7 +329,10 @@ mod tests {
 
     #[test]
     fn describe_has_units() {
-        assert_eq!(describe(FactorId::Mom60x5, 0.18), "60 日涨幅(剔除近 5 日)+18.0%");
+        assert_eq!(
+            describe(FactorId::Mom60x5, 0.18),
+            "60 日涨幅(剔除近 5 日)+18.0%"
+        );
         assert_eq!(describe(FactorId::ValuePe, 20f64.ln()), "PE-TTM 20.0");
         assert_eq!(describe(FactorId::MaAlign, 3.0), "均线多头排列 3/3");
     }

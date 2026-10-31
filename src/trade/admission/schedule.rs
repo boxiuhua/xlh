@@ -72,7 +72,8 @@ pub fn enqueue_monthly(conn: &Connection, now: NaiveDateTime) -> Result<Enqueued
 
 /// 观察期 / 已准入的非异动策略:走前推回测与日线信号的那一类。
 fn daily_strategy_running(s: &StrategyDef) -> bool {
-    !crate::trade::model::skips_backtest(&s.kind) && matches!(s.status, StrategyStatus::Paper | StrategyStatus::Admitted)
+    !crate::trade::model::skips_backtest(&s.kind)
+        && matches!(s.status, StrategyStatus::Paper | StrategyStatus::Admitted)
 }
 
 /// 进程启动时补跑一次:观察期 / 已准入的日线策略,若最近一次样本外评估里没有任何

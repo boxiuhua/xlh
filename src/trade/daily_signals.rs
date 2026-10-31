@@ -895,7 +895,11 @@ mod tests {
         let fresh = Stub(vec![q("600000", 10.0, at(9, 21, 9, 25))]);
         let r = emit_due(&mut c, &fresh, &SignalCfg::default(), at(9, 21, 9, 26)).unwrap();
         assert_eq!(r.submitted, 1);
-        assert_eq!(r.new_real_tickets.len(), 1, "观察期内的风险卖出也出实盘卖单");
+        assert_eq!(
+            r.new_real_tickets.len(),
+            1,
+            "观察期内的风险卖出也出实盘卖单"
+        );
         let (src, sid_col): (String, Option<i64>) = c
             .query_row("SELECT source, strategy_id FROM trade_signals", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))

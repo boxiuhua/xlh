@@ -171,7 +171,14 @@ pub fn put_ai(
     conn.execute(
         "INSERT OR REPLACE INTO trade_factor_ai (user_id, day, subject, phase, verdict, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![user_id, day.format(DATE_FMT).to_string(), subject, phase, verdict, fmt_ts(now)],
+        params![
+            user_id,
+            day.format(DATE_FMT).to_string(),
+            subject,
+            phase,
+            verdict,
+            fmt_ts(now)
+        ],
     )
     .context("写入 AI 研判缓存失败")?;
     Ok(())
@@ -235,7 +242,13 @@ pub fn put_market(conn: &Connection, m: &MarketRow, now: NaiveDateTime) -> Resul
     conn.execute(
         "INSERT OR REPLACE INTO trade_factor_market (day, regime, notes, candidates, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![m.day.format(DATE_FMT).to_string(), m.regime, m.notes, m.candidates, fmt_ts(now)],
+        params![
+            m.day.format(DATE_FMT).to_string(),
+            m.regime,
+            m.notes,
+            m.candidates,
+            fmt_ts(now)
+        ],
     )
     .context("写入市场结论失败")?;
     Ok(())
@@ -328,21 +341,38 @@ mod tests {
         let c = db();
         let r = row("600000", 30, "buy", r#"["mom60x5","flow10"]"#);
         put_factor_score(&c, &r, at(30, 16)).unwrap();
-        assert_eq!(get_factor_score(&c, 1, "600000", d(30)).unwrap(), Some(r.clone()));
-        assert_eq!(get_factor_score(&c, 2, "600000", d(30)).unwrap(), None, "按用户隔离");
+        assert_eq!(
+            get_factor_score(&c, 1, "600000", d(30)).unwrap(),
+            Some(r.clone())
+        );
+        assert_eq!(
+            get_factor_score(&c, 2, "600000", d(30)).unwrap(),
+            None,
+            "按用户隔离"
+        );
         // 同键覆盖
         let mut r2 = r.clone();
         r2.action = "idle".into();
         put_factor_score(&c, &r2, at(30, 17)).unwrap();
-        assert_eq!(get_factor_score(&c, 1, "600000", d(30)).unwrap().unwrap().action, "idle");
+        assert_eq!(
+            get_factor_score(&c, 1, "600000", d(30))
+                .unwrap()
+                .unwrap()
+                .action,
+            "idle"
+        );
     }
 
     #[test]
     fn latest_buy_drivers_picks_latest_buy() {
         let c = db();
         put_factor_score(&c, &row("600000", 20, "buy", r#"["rev5"]"#), at(20, 16)).unwrap();
-        put_factor_score(&c, &row("600000", 27, "buy", r#"["mom60x5","flow10"]"#), at(27, 16))
-            .unwrap();
+        put_factor_score(
+            &c,
+            &row("600000", 27, "buy", r#"["mom60x5","flow10"]"#),
+            at(27, 16),
+        )
+        .unwrap();
         put_factor_score(&c, &row("600000", 29, "hold", r#"["vol20"]"#), at(29, 16)).unwrap();
         assert_eq!(
             latest_buy_drivers(&c, 1, 3, "600000").unwrap(),
@@ -358,7 +388,10 @@ mod tests {
         put_ai(&c, 1, d(30), "600000", "close", "{}", at(30, 16)).unwrap();
         put_ai(&c, 2, d(30), "600000", "close", "{}", at(30, 16)).unwrap();
         assert_eq!(ai_calls_on(&c, 1, d(30)).unwrap(), 2);
-        assert_eq!(get_ai(&c, 1, d(30), "600000", "close").unwrap().as_deref(), Some("{}"));
+        assert_eq!(
+            get_ai(&c, 1, d(30), "600000", "close").unwrap().as_deref(),
+            Some("{}")
+        );
         assert_eq!(get_ai(&c, 1, d(30), "600000", "preopen").unwrap(), None);
     }
 

@@ -257,13 +257,19 @@ mod tests {
             ..plan("600000", d(16), PlanStatus::Planned)
         };
         assert!(upsert_risk_sell(&c, &risk, at(17, 8)).unwrap());
-        assert!(!upsert_risk_sell(&c, &risk, at(17, 8)).unwrap(), "再次执行不重复");
+        assert!(
+            !upsert_risk_sell(&c, &risk, at(17, 8)).unwrap(),
+            "再次执行不重复"
+        );
         let due = due_plans(&c, d(17)).unwrap();
         assert_eq!(due.len(), 1);
         assert!(due[0].risk);
         assert_eq!(due[0].side, Some(Direction::Sell));
         // 无行时直接插入
-        let other = NewPlan { code: "600036".into(), ..risk.clone() };
+        let other = NewPlan {
+            code: "600036".into(),
+            ..risk.clone()
+        };
         assert!(upsert_risk_sell(&c, &other, at(17, 8)).unwrap());
         assert_eq!(due_plans(&c, d(17)).unwrap().len(), 2);
     }
