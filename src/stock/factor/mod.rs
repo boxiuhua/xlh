@@ -2,6 +2,8 @@
 //! 设计见 docs/superpowers/specs/2026-10-31-multi-factor-signal-design.md
 
 pub mod compute;
+pub mod regime;
+pub mod rules;
 pub mod score;
 
 use serde::{Deserialize, Serialize};
