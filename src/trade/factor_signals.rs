@@ -128,25 +128,76 @@ fn is_a_share(code: &str) -> bool {
         && matches!(code.as_bytes()[0], b'0' | b'3' | b'6')
 }
 
+/// 核心池与持仓。能自动出卖出工单的只有**本策略买入的仓位**(闸门按 `strategy_net_qty`
+/// 限制可卖量):观察期看模拟盘、准入后看实盘(模拟盘同样计入)。其余实盘持仓与只在推送设置
+/// 登记的持仓卖出条件成立时只发提醒;AI 重大利空对所有实盘持仓走风险卖出。
 pub fn core_pool(conn: &Connection, user_id: i64, strategy: &StrategyDef) -> Result<CorePool> {
+    use crate::trade::admission::stats::strategy_net_qty;
+    let drivers_of = |code: &str| -> Result<Vec<FactorId>> {
+        Ok(
+            factor_store::latest_buy_drivers(conn, user_id, strategy.id, code)?
+                .iter()
+                .filter_map(|k| FactorId::from_key(k))
+                .collect(),
+        )
+    };
+    let admitted = strategy.status == StrategyStatus::Admitted;
     let mut held: HashMap<String, Holding> = HashMap::new();
     for p in store::list_positions(conn, user_id, Account::Real)? {
         if p.qty == 0 || !is_a_share(&p.code) {
             continue;
         }
-        let drivers = factor_store::latest_buy_drivers(conn, user_id, strategy.id, &p.code)?
-            .iter()
-            .filter_map(|k| FactorId::from_key(k))
-            .collect();
+        let own = if admitted {
+            strategy_net_qty(conn, user_id, strategy.id, Account::Real, &p.code)?
+        } else {
+            0
+        };
         held.insert(
             p.code.clone(),
             Holding {
-                qty: p.qty,
+                qty: own,
+                real_qty: p.qty,
                 last_buy_date: p.last_buy_date,
-                buy_drivers: drivers,
-                calibrated: true,
+                buy_drivers: drivers_of(&p.code)?,
+                calibrated: own > 0,
+                hint: if own > 0 {
+                    String::new()
+                } else {
+                    render::HINT_NOT_OWNED.to_string()
+                },
             },
         );
+    }
+    for p in store::list_positions(conn, user_id, Account::Paper)? {
+        if p.qty == 0 || !is_a_share(&p.code) {
+            continue;
+        }
+        let own = strategy_net_qty(conn, user_id, strategy.id, Account::Paper, &p.code)?;
+        if own == 0 {
+            continue;
+        }
+        match held.get_mut(&p.code) {
+            Some(h) if h.calibrated => {}
+            Some(h) => {
+                h.qty = own;
+                h.last_buy_date = p.last_buy_date;
+                h.calibrated = true;
+                h.hint.clear();
+            }
+            None => {
+                held.insert(
+                    p.code.clone(),
+                    Holding {
+                        qty: own,
+                        real_qty: 0,
+                        last_buy_date: p.last_buy_date,
+                        buy_drivers: drivers_of(&p.code)?,
+                        calibrated: true,
+                        hint: String::new(),
+                    },
+                );
+            }
+        }
     }
     let mut codes: Vec<String> = held.keys().cloned().collect();
     if let Some(push) = crate::push::store::get(conn, user_id)? {
@@ -157,9 +208,11 @@ pub fn core_pool(conn: &Connection, user_id: i64, strategy: &StrategyDef) -> Res
             }
             held.entry(code.clone()).or_insert(Holding {
                 qty: 0,
+                real_qty: 0,
                 last_buy_date: None,
                 buy_drivers: Vec::new(),
                 calibrated: false,
+                hint: render::HINT_PUSH_ONLY.to_string(),
             });
             codes.push(code);
         }
@@ -238,6 +291,14 @@ fn build_market(
     now: NaiveDateTime,
 ) -> Result<MarketCtx> {
     let today = now.date();
+    // 先看指数:当日 K 线还没出来(休市或行情未落定)就不去逐只抓 800 只样本,
+    // 否则每轮重试都要全量联网,有被封风险
+    let hs300 = data.index_bars("000300")?;
+    if hs300.last().map(|b| b.date) != Some(today) {
+        return Err(anyhow!(
+            "指数当日 K 线未更新(休市或行情未落定),暂不抓取样本"
+        ));
+    }
     let universe: HashMap<String, UniverseRow> = data
         .universe()?
         .into_iter()
@@ -322,11 +383,10 @@ fn build_market(
     // 大盘环境
     let mut notes = Vec::new();
     let mut index = Vec::new();
-    for code in ["000300", "000852"] {
-        match data.index_bars(code) {
-            Ok(b) => index.push(b),
-            Err(e) => notes.push(format!("指数 {code} 行情缺失: {e:#}")),
-        }
+    index.push(hs300);
+    match data.index_bars("000852") {
+        Ok(b) => index.push(b),
+        Err(e) => notes.push(format!("指数 000852 行情缺失: {e:#}")),
     }
     let refs: Vec<&[StockBar]> = sample_bars.iter().map(|(_, b)| b.as_slice()).collect();
     let breadth = regime::breadth(&refs);
@@ -588,17 +648,26 @@ fn score_code(
         status,
         risk: false,
     };
+    // 过了 no_bar_idle_hour 仍没有当日 K 线(停牌、退市、代码有误或交易日历未自证):
+    // 记 idle 收掉,不让单只股票把当天卡成永不完成
+    let give_up = now.time() >= hm(cfg.no_bar_idle_hour, 0);
     let bars = match data.bars(code) {
         Ok(b) => b,
         Err(e) => {
+            if give_up {
+                plans::insert_plan(
+                    conn,
+                    &base(PlanStatus::Idle, format!("K 线加载失败: {e:#}")),
+                    now,
+                )?;
+                return Ok(Outcome::Idle);
+            }
             errors.push(format!("{code} K 线加载失败: {e:#}"));
             return Ok(Outcome::Pending);
         }
     };
     if bars.last().map(|b| b.date) != Some(today) {
-        if now.time() >= hm(cfg.no_bar_idle_hour, 0)
-            && calendar::day_status(conn, today)? == Some(true)
-        {
+        if give_up {
             plans::insert_plan(
                 conn,
                 &base(PlanStatus::Idle, "当日无 K 线(停牌?)".into()),
@@ -759,7 +828,8 @@ fn score_code(
         }
         Action::Remind { why } => {
             plans::insert_plan(conn, &base(PlanStatus::Idle, reason.clone()), now)?;
-            let (t, md) = render::reminder(code, &name, why, &reason);
+            let hint = held.map_or(render::HINT_PUSH_ONLY, |h| h.hint.as_str());
+            let (t, md) = render::reminder(code, &name, why, &reason, hint);
             Outcome::Remind(t, md)
         }
         Action::Hold(_) | Action::Idle(_) => {
@@ -993,7 +1063,8 @@ pub fn preopen_check(
                     v.confidence
                 );
                 match pool.held.get(&code) {
-                    Some(h) if h.calibrated => {
+                    // AI 重大利空:所有实盘持仓走风险卖出(不论是否本策略买入)
+                    Some(h) if h.real_qty > 0 => {
                         let p = NewPlan {
                             user_id: uid,
                             strategy_id: s0.id,
@@ -1010,11 +1081,12 @@ pub fn preopen_check(
                             r.risk_sells += 1;
                         }
                     }
-                    Some(_) => {
-                        let (t, md) = render::reminder(&code, &code, &why, &reason);
+                    Some(h) if !h.calibrated => {
+                        let (t, md) = render::reminder(&code, &code, &why, &reason, &h.hint);
                         r.reminders.push((uid, t, md));
                     }
-                    None => {}
+                    // 只有本策略模拟盘仓位:收盘打分时按普通卖出处理
+                    _ => {}
                 }
             }
         }
@@ -1214,23 +1286,36 @@ mod tests {
         ann: HashMap<String, Vec<NewsItem>>,
         ai_reply: String,
         ai_calls: usize,
+        bars_calls: usize,
+        index_stale: bool,
     }
 
     impl Mock {
         fn new() -> Self {
+            Self::at(today())
+        }
+        fn at(day: NaiveDate) -> Self {
             let mut bars = HashMap::new();
             for k in 0..40 {
                 let code = format!("6000{k:02}");
-                bars.insert(code, weekday_bars(today(), &series(k, 150)));
+                bars.insert(code, weekday_bars(day, &series(k, 150)));
             }
             Mock {
-                last: today(),
+                last: day,
                 bars,
                 stale: HashSet::new(),
                 ann: HashMap::new(),
                 ai_reply: String::new(),
                 ai_calls: 0,
+                bars_calls: 0,
+                index_stale: false,
             }
+        }
+        /// 先涨后连续下跌:趋势破位
+        fn trend_break(&mut self, code: &str) {
+            let mut p: Vec<f64> = (0..140).map(|i| 10.0 + i as f64 * 0.05).collect();
+            p.extend((0..10).map(|i| 16.9 - i as f64 * 0.4));
+            self.bars.insert(code.into(), weekday_bars(self.last, &p));
         }
     }
 
@@ -1257,6 +1342,7 @@ mod tests {
             Ok(v)
         }
         fn bars(&mut self, code: &str) -> Result<Vec<StockBar>> {
+            self.bars_calls += 1;
             let mut b = self
                 .bars
                 .get(code)
@@ -1268,8 +1354,13 @@ mod tests {
             Ok(b)
         }
         fn index_bars(&mut self, _: &str) -> Result<Vec<StockBar>> {
+            let last = if self.index_stale {
+                self.last - chrono::Duration::days(1)
+            } else {
+                self.last
+            };
             Ok(weekday_bars(
-                self.last,
+                last,
                 &(0..150)
                     .map(|i| 3000.0 + i as f64 * 5.0)
                     .collect::<Vec<_>>(),
@@ -1400,8 +1491,10 @@ mod tests {
             pool.codes,
             vec!["600010", "600011", "600012", "600013", "600014"]
         );
-        assert!(pool.held["600010"].calibrated);
-        assert_eq!(pool.held["600010"].qty, 1000);
+        // 手动买入的实盘持仓不是本策略的仓位:不能自动出卖单,但 AI 风险卖出看 real_qty
+        assert!(!pool.held["600010"].calibrated);
+        assert_eq!(pool.held["600010"].real_qty, 1000);
+        assert!(pool.held["600010"].hint.contains("不是本策略买入"));
         assert!(!pool.held["600011"].calibrated);
         assert!(!pool.held.contains_key("600012"));
     }
@@ -1537,6 +1630,156 @@ mod tests {
         assert_eq!(r.reminders.len(), 1, "{r:?}");
         assert!(r.reminders[0].1.contains("卖出提醒"));
         assert_eq!(plan_rows(&c)[0].1, "idle");
+    }
+
+    struct Quotes(Vec<crate::trade::model::Quote>);
+    impl crate::trade::quotes::QuoteSource for Quotes {
+        fn fetch(&self, codes: &[String]) -> Result<Vec<crate::trade::model::Quote>> {
+            Ok(self
+                .0
+                .iter()
+                .filter(|q| codes.contains(&q.code))
+                .cloned()
+                .collect())
+        }
+    }
+
+    /// 观察期只有模拟盘持仓:策略自己买入的模拟盘仓位必须能卖出,否则观察期永远没有卖出成交、
+    /// 永远达不到准入。
+    #[test]
+    fn paper_strategy_sells_its_own_paper_position() {
+        let mut c = db();
+        store::set_capital(&c, 1, Account::Real, 1_000_000.0, at(10, 1, 9, 0)).unwrap();
+        push_cfg(&c, &[], &["600007"], false);
+        factor_strategy(&c, &[]);
+        let mut m = Mock::new();
+        compute_close(
+            &mut c,
+            &mut m,
+            &cfg_always_buy(),
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
+        let price = m.bars["600007"].last().unwrap().close;
+        let q = crate::trade::model::Quote {
+            code: "600007".into(),
+            price,
+            limit_up: Some(price * 1.1),
+            limit_down: Some(price * 0.9),
+            ts: at(11, 2, 9, 25),
+        };
+        let r = crate::trade::daily_signals::emit_due(
+            &mut c,
+            &Quotes(vec![q]),
+            &crate::trade::config::SignalCfg::default(),
+            at(11, 2, 9, 26),
+        )
+        .unwrap();
+        assert_eq!(r.submitted, 1, "{r:?}");
+        assert!(store::get_position(&c, 1, Account::Paper, "600007")
+            .unwrap()
+            .is_some());
+        let mut m = Mock::at(d(11, 2));
+        m.trend_break("600007");
+        compute_close(
+            &mut c,
+            &mut m,
+            &FactorCfg::default(),
+            &mut FactorState::default(),
+            at(11, 2, 15, 45),
+        )
+        .unwrap();
+        let (status, side): (String, Option<String>) = c
+            .query_row(
+                "SELECT status, side FROM trade_strategy_plans WHERE code = '600007' AND basis_date = '2026-11-02'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (status.as_str(), side.as_deref()),
+            ("planned", Some("sell"))
+        );
+    }
+
+    /// 不是本策略买入的实盘持仓:闸门只允许卖本策略的仓位,出计划只会被静默拒绝,改为提醒。
+    #[test]
+    fn real_holding_not_bought_by_strategy_reminds() {
+        let mut c = db();
+        push_cfg(&c, &[], &[], false);
+        real_pos(&c, "600010");
+        factor_strategy(&c, &[]);
+        let mut m = Mock::new();
+        m.trend_break("600010");
+        let r = compute_close(
+            &mut c,
+            &mut m,
+            &FactorCfg::default(),
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
+        assert_eq!(r.reminders.len(), 1, "{r:?}");
+        assert!(
+            r.reminders[0].2.contains("不是本策略买入"),
+            "{}",
+            r.reminders[0].2
+        );
+        assert_eq!(plan_rows(&c)[0].1, "idle");
+    }
+
+    #[test]
+    fn kline_error_after_idle_hour_is_idle() {
+        let mut c = db();
+        push_cfg(&c, &[], &["600099", "600006"], false);
+        factor_strategy(&c, &[]);
+        let mut m = Mock::new();
+        m.bars
+            .insert("600006".into(), weekday_bars(today(), &series(6, 150)));
+        m.stale.insert("600006".into());
+        let mut st = FactorState::default();
+        let r = compute_close(
+            &mut c,
+            &mut m,
+            &FactorCfg::default(),
+            &mut st,
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
+        assert_eq!(r.pending, 2, "{r:?}");
+        // 交易日历未自证、过了 no_bar_idle_hour:一律收掉,当天能标记完成
+        let r = compute_close(
+            &mut c,
+            &mut m,
+            &FactorCfg::default(),
+            &mut st,
+            at(10, 30, 17, 30),
+        )
+        .unwrap();
+        assert_eq!((r.pending, r.idle), (0, 2), "{r:?}");
+        assert!(plan_rows(&c).iter().any(|p| p.3.contains("K 线加载失败")));
+    }
+
+    /// 指数当日 K 线没出来(休市或行情未更新):不去逐只抓样本。
+    #[test]
+    fn stale_index_skips_sample_fetch() {
+        let mut c = db();
+        push_cfg(&c, &[], &["600005"], false);
+        factor_strategy(&c, &[]);
+        let mut m = Mock::new();
+        m.index_stale = true;
+        let r = compute_close(
+            &mut c,
+            &mut m,
+            &FactorCfg::default(),
+            &mut FactorState::default(),
+            at(10, 30, 15, 45),
+        )
+        .unwrap();
+        assert_eq!(r.pending, 1, "{r:?}");
+        assert!(r.errors[0].contains("指数"), "{r:?}");
+        assert_eq!(m.bars_calls, 0);
     }
 
     #[test]

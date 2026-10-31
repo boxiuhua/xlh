@@ -257,6 +257,9 @@ pub fn emit_due(
         // 被证实休市的日子 `next_trading_day` 会跳过,节假日顺延不受影响。
         let why = if calendar::next_trading_day(conn, p.basis_date)? < today {
             Some("错过发出日")
+        } else if p.risk {
+            // 多因子风险卖出是风险保护:不随策略暂停 / 改版作废(spec §3.3)
+            None
         } else {
             match store::get_strategy(conn, p.user_id, p.strategy_id)? {
                 None => Some("策略已删除"),
@@ -906,6 +909,51 @@ mod tests {
             })
             .unwrap();
         assert_eq!((src.as_str(), sid_col), ("factor_risk", None));
+    }
+
+    /// 风险卖出是风险保护:策略被暂停后仍要发出(spec §3.3)。
+    #[test]
+    fn risk_plan_survives_strategy_suspension() {
+        let mut c = db();
+        store::set_capital(&c, 1, Account::Real, 1_000_000.0, at(9, 1, 9, 0)).unwrap();
+        let mut pos = crate::trade::model::Position::empty(1, Account::Real, "600000");
+        pos.qty = 1000;
+        pos.avg_cost = 10.0;
+        pos.last_buy_date = Some(d(9, 1));
+        store::upsert_position(&c, &pos, at(9, 1, 10, 0)).unwrap();
+        let sid = factor_strategy(&c);
+        let s = store::get_strategy(&c, 1, sid).unwrap().unwrap();
+        plans::insert_plan(
+            &c,
+            &NewPlan {
+                user_id: 1,
+                strategy_id: sid,
+                version_hash: s.version_hash,
+                code: "600000".into(),
+                side: Some(crate::event::Direction::Sell),
+                cash: None,
+                basis_date: d(9, 18),
+                reason: "AI 重大利空".into(),
+                status: PlanStatus::Planned,
+                risk: true,
+            },
+            at(9, 18, 16, 0),
+        )
+        .unwrap();
+        state::update_status(
+            &c,
+            1,
+            sid,
+            StrategyStatus::Paper,
+            StrategyStatus::Suspended,
+            "x",
+            at(9, 18, 17, 0),
+        )
+        .unwrap();
+        let fresh = Stub(vec![q("600000", 10.0, at(9, 21, 9, 25))]);
+        let r = emit_due(&mut c, &fresh, &SignalCfg::default(), at(9, 21, 9, 26)).unwrap();
+        assert_eq!((r.submitted, r.dropped), (1, 0), "{r:?}");
+        assert_eq!(r.new_real_tickets.len(), 1);
     }
 
     /// 不能拿报价时才发现的「全局」作废理由都不该去拉报价。

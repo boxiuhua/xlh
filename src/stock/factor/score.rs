@@ -135,7 +135,10 @@ pub fn composite(
 ) -> Scored {
     let mut contributions = Vec::new();
     let mut missing = Vec::new();
+    // 归一化分母只取在场的样本口径因子:核心池独有的固定尺度因子(资金、财务、政策、AI)
+    // 在样本口径上加减分、缺失即中性,分数才能与样本分数比分位。没有样本因子时退回全体。
     let mut wsum = 0.0;
+    let mut wsum_base = 0.0;
     for (id, &weight) in &w.0 {
         if weight == 0.0 {
             continue;
@@ -148,6 +151,9 @@ pub fn composite(
             continue;
         };
         wsum += weight.abs();
+        if id.sample_wide() {
+            wsum_base += weight.abs();
+        }
         contributions.push(Contribution {
             id: *id,
             raw,
@@ -156,6 +162,7 @@ pub fn composite(
             contrib: weight * z,
         });
     }
+    let wsum = if wsum_base > 0.0 { wsum_base } else { wsum };
     let score = if wsum > 0.0 {
         let s: f64 = contributions.iter().map(|c| c.contrib).sum();
         for c in &mut contributions {
@@ -229,6 +236,25 @@ mod tests {
         let r = composite(&v, &HashMap::new(), &Weights::default_prior());
         let ids: Vec<FactorId> = r.contributions.iter().map(|c| c.id).collect();
         assert_eq!(ids, vec![FactorId::Roe, FactorId::Growth, FactorId::Flow10]);
+    }
+
+    /// 核心池独有的固定尺度因子不能改变样本因子的归一化口径:缺失 = 中性,
+    /// 存在时在样本口径上加减分,分数才能与样本分数比分位。
+    #[test]
+    fn extra_factors_do_not_renormalize_base() {
+        let s: Vec<(String, FactorValues)> = (0..100)
+            .map(|i| (i.to_string(), one(FactorId::Mom60x5, i as f64 / 100.0)))
+            .collect();
+        let st = zscores(&s);
+        let w = Weights::default_prior();
+        let base = composite(&one(FactorId::Mom60x5, 0.9), &st, &w).score;
+        let mut neutral = one(FactorId::Mom60x5, 0.9);
+        neutral.insert(FactorId::Roe, 10.0); // z = 0
+        assert!((composite(&neutral, &st, &w).score - base).abs() < 1e-9);
+        let mut good = one(FactorId::Mom60x5, 0.9);
+        good.insert(FactorId::Roe, 18.0); // z = 1
+        let expect = base + w.0[&FactorId::Roe] / w.0[&FactorId::Mom60x5].abs();
+        assert!((composite(&good, &st, &w).score - expect).abs() < 1e-9);
     }
 
     #[test]

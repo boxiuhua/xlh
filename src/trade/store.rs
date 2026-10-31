@@ -940,8 +940,21 @@ pub fn validate_new_strategy(s: &NewStrategy) -> Result<()> {
     Ok(())
 }
 
+/// 多个多因子策略会对同一核心池重复下单、互相覆盖打分记录:每个用户只允许一个。
+fn ensure_single_factor(conn: &Connection, s: &NewStrategy, except: Option<i64>) -> Result<()> {
+    if s.kind == "factor"
+        && list_strategies(conn, s.user_id)?
+            .iter()
+            .any(|x| x.kind == "factor" && Some(x.id) != except)
+    {
+        return Err(anyhow!("每个用户只能有一个多因子策略"));
+    }
+    Ok(())
+}
+
 pub fn create_strategy(conn: &Connection, s: &NewStrategy, now: NaiveDateTime) -> Result<i64> {
     validate_new_strategy(s)?;
+    ensure_single_factor(conn, s, None)?;
     let hash = strategy_version_hash(&s.kind, &s.grid_toml, &s.pool);
     conn.execute(
         "INSERT INTO trade_strategies (user_id, name, kind, grid_toml, pool_json, version_hash,
@@ -1054,6 +1067,7 @@ pub fn update_definition(
     now: NaiveDateTime,
 ) -> Result<DefinitionUpdate> {
     validate_new_strategy(s)?;
+    ensure_single_factor(conn, s, Some(id))?;
     let Some(cur) = get_strategy(conn, user_id, id)? else {
         return Ok(DefinitionUpdate::NotFound);
     };

@@ -19,11 +19,16 @@ pub fn trend_break(bars: &[StockBar]) -> bool {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Holding {
+    /// 本策略可自动卖出的股数(本策略买入的仓位)
     pub qty: u64,
+    /// 实盘持仓股数(AI 重大利空风险卖出的依据,不论是否本策略买入)
+    pub real_qty: u64,
     pub last_buy_date: Option<NaiveDate>,
     pub buy_drivers: Vec<FactorId>,
-    /// false = 只在推送配置里登记、未在交易页校准
+    /// true = 卖出条件成立时可自动生成卖出工单(本策略买入的仓位)
     pub calibrated: bool,
+    /// 不能生成工单时,卖出提醒里给用户的说明
+    pub hint: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,8 +101,11 @@ pub fn decide(input: &RuleInput) -> Action {
     if let Some(h) = input.held {
         if let Some(event) = &input.ai_force_sell {
             let why = format!("AI 重大利空:{event}");
-            return if h.calibrated {
+            // 实盘有仓:风险保护卖出(不论是否本策略买入);只有本策略模拟盘仓位:普通卖出
+            return if h.real_qty > 0 {
                 Action::Sell { risk: true, why }
+            } else if h.calibrated {
+                Action::Sell { risk: false, why }
             } else {
                 Action::Remind { why }
             };
@@ -210,9 +218,11 @@ mod tests {
     fn holding(calibrated: bool) -> Holding {
         Holding {
             qty: 1000,
+            real_qty: if calibrated { 1000 } else { 0 },
             last_buy_date: None,
             buy_drivers: vec![FactorId::Mom60x5, FactorId::Flow10],
             calibrated,
+            hint: String::new(),
         }
     }
 
@@ -291,6 +301,26 @@ mod tests {
         c.force = Some("立案调查".into());
         c.days_held = Some(1);
         assert!(matches!(c.run(), Action::Sell { risk: true, .. }));
+    }
+
+    #[test]
+    fn force_sell_on_real_holding_not_owned_is_risk_sell() {
+        let mut c = Case::new(0.95);
+        let mut h = holding(false);
+        h.real_qty = 500;
+        c.held = Some(h);
+        c.force = Some("立案调查".into());
+        assert!(matches!(c.run(), Action::Sell { risk: true, .. }));
+    }
+
+    #[test]
+    fn force_sell_on_paper_only_position_is_plain_sell() {
+        let mut c = Case::new(0.95);
+        let mut h = holding(true);
+        h.real_qty = 0;
+        c.held = Some(h);
+        c.force = Some("立案调查".into());
+        assert!(matches!(c.run(), Action::Sell { risk: false, .. }));
     }
 
     #[test]

@@ -45,8 +45,9 @@ fn factor_close_compute_end_to_end() {
     };
     let mut data = RealFactorData::new(cfg.clone(), now.date());
     let mut conn = conn;
-    let r = factor_signals::compute_close(&mut conn, &mut data, &cfg, &mut FactorState::default(), now)
-        .unwrap();
+    let r =
+        factor_signals::compute_close(&mut conn, &mut data, &cfg, &mut FactorState::default(), now)
+            .unwrap();
     println!("report = {r:?}");
     assert_eq!(r.planned + r.idle, 3, "{r:?}");
     let mut stmt = conn
@@ -64,6 +65,8 @@ fn factor_close_compute_end_to_end() {
     for (_, t, md) in &r.reminders {
         println!("---- 提醒 {t}\n{md}");
     }
-    let (t, md) = factor_signals::digest(&conn, uid, now.date()).unwrap().unwrap();
+    let (t, md) = factor_signals::digest(&conn, uid, now.date())
+        .unwrap()
+        .unwrap();
     println!("---- {t}\n{md}");
 }

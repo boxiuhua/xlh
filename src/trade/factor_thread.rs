@@ -16,6 +16,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const CACHE_DIR: &str = ".cache/stock";
+/// 财报缓存与 K 线缓存同名(`{market}_{code}.csv`),必须分目录;与 web 端共用同一目录。
+const FUNDAMENTALS_DIR: &str = ".cache/fundamentals";
 
 /// 年报按公告期对齐:Y 年年报最晚次年 4 月 30 日披露,之前只能用 Y-1 年年报。
 pub fn pit_annual(reports: &[FinReport], today: NaiveDate) -> Option<&FinReport> {
@@ -181,7 +183,8 @@ impl FactorData for RealFactorData {
     }
 
     fn fundamentals(&mut self, code: &str) -> Result<(Option<f64>, Option<f64>)> {
-        let reports = fundamentals::load_or_fetch(code, &self.cache_dir, 7, self.today)?;
+        let reports =
+            fundamentals::load_or_fetch(code, Path::new(FUNDAMENTALS_DIR), 7, self.today)?;
         Ok(match pit_annual(&reports, self.today) {
             Some(r) => (r.roe, r.net_profit_yoy),
             None => (None, None),
@@ -238,6 +241,12 @@ pub fn announcement_flags(items: &[NewsItem], today: NaiveDate) -> Vec<String> {
         flags.push(format!("近期限售股解禁:{}", n.title));
     }
     flags
+}
+
+/// 当天收盘计算是否结束(之后发收盘结论、检查月度定权)。
+pub fn close_finished(r: &factor_signals::CloseReport) -> bool {
+    // 逐只的错误(风险数据、AI 等)只记日志;只有待重试项才阻止当天完成
+    r.skipped_closed || r.pending == 0
 }
 
 fn hm(h: u32, m: u32) -> NaiveTime {
@@ -314,7 +323,7 @@ fn run_loop(db_path: &Path, cfg: FactorCfg, warn_days: i64, grace_days: i64) {
                             "[trade-factor] 收盘打分:计划 {} 条、无操作 {} 条、待重试 {} 条",
                             r.planned, r.idle, r.pending
                         );
-                        if r.skipped_closed || (r.pending == 0 && r.errors.is_empty()) {
+                        if close_finished(&r) {
                             st.done_for = Some(now.date());
                             if !r.skipped_closed {
                                 send_digests(&conn, &notifier, now.date());
@@ -383,6 +392,26 @@ mod tests {
             bps: None,
             eps: None,
         }
+    }
+
+    #[test]
+    fn close_finished_ignores_per_code_errors() {
+        use crate::trade::factor_signals::CloseReport;
+        let mut r = CloseReport {
+            errors: vec!["600519 风险数据加载失败".into()],
+            ..CloseReport::default()
+        };
+        assert!(close_finished(&r), "逐只错误不能把当天卡成永不完成");
+        r.pending = 1;
+        assert!(!close_finished(&r));
+        r.skipped_closed = true;
+        assert!(close_finished(&r));
+    }
+
+    #[test]
+    fn fundamentals_cache_does_not_collide_with_kline_cache() {
+        // 两者都按 `{market}_{code}.csv` 命名,同目录会互相覆盖
+        assert_ne!(FUNDAMENTALS_DIR, CACHE_DIR);
     }
 
     #[test]

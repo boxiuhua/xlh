@@ -157,11 +157,15 @@ pub fn plan_reason(inp: &ReasonInput, max_chars: usize) -> String {
     truncate_chars(&build(inp, 0, 20, 0), max_chars)
 }
 
-pub fn reminder(code: &str, name: &str, why: &str, detail: &str) -> (String, String) {
+/// 只在推送设置里登记的持仓的说明。
+pub const HINT_PUSH_ONLY: &str = "该持仓只在推送设置里登记,未在「交易」页校准持仓(缺股数与买入日期),所以只提醒、不生成工单。校准后才会自动生成卖出工单。";
+/// 实盘有仓但不是本策略买入的说明。
+pub const HINT_NOT_OWNED: &str =
+    "该持仓不是本策略买入的,多因子只自动卖出自己买入的部分(AI 重大利空除外),是否卖出请自行决定。";
+
+pub fn reminder(code: &str, name: &str, why: &str, detail: &str, hint: &str) -> (String, String) {
     let title = format!("卖出提醒:{name} {code}");
-    let md = format!(
-        "### {title}\n\n- 原因:{why}\n\n{detail}\n\n该持仓只在推送设置里登记,未在「交易」页校准持仓(缺股数与买入日期),所以只提醒、不生成工单。校准后才会自动生成卖出工单。"
-    );
+    let md = format!("### {title}\n\n- 原因:{why}\n\n{detail}\n\n{hint}");
     (title, md)
 }
 
@@ -339,7 +343,7 @@ mod tests {
 
     #[test]
     fn reminder_mentions_calibration() {
-        let (t, md) = reminder("600000", "浦发银行", "趋势破位", "明细");
+        let (t, md) = reminder("600000", "浦发银行", "趋势破位", "明细", HINT_PUSH_ONLY);
         assert!(t.contains("卖出提醒") && t.contains("600000"));
         assert!(md.contains("校准持仓") && md.contains("明细") && md.contains("趋势破位"));
     }

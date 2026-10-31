@@ -337,6 +337,31 @@ mod tests {
     }
 
     #[test]
+    fn second_factor_strategy_rejected() {
+        let c = db();
+        let mk = |name: &str| NewStrategy {
+            user_id: 1,
+            name: name.into(),
+            kind: "factor".into(),
+            grid_toml: String::new(),
+            pool: vec![],
+        };
+        store::create_strategy(&c, &mk("a"), at(1, 9)).unwrap();
+        let e = store::create_strategy(&c, &mk("b"), at(1, 9)).unwrap_err();
+        assert!(e.to_string().contains("多因子"), "{e}");
+        // 其他用户不受影响
+        store::create_strategy(
+            &c,
+            &NewStrategy {
+                user_id: 2,
+                ..mk("c")
+            },
+            at(1, 9),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn factor_score_roundtrip() {
         let c = db();
         let r = row("600000", 30, "buy", r#"["mom60x5","flow10"]"#);
