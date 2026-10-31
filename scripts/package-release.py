@@ -1,9 +1,10 @@
 """Package an already-built Linux image using explicit public-file allowlists."""
 from pathlib import Path
-import gzip, hashlib, json, shutil, subprocess, tarfile, zipfile
+import gzip, hashlib, json, shutil, subprocess, sys, tarfile, zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = '20260907'
+# 用法: python scripts/package-release.py <版本号>  (需先 docker build -t xlh:<版本号> .)
+VERSION = sys.argv[1] if len(sys.argv) > 1 else '20260907'
 IMAGE = f'xlh:{VERSION}'
 OUT = ROOT / 'output' / f'release-{VERSION}'
 OUT.mkdir(parents=True, exist_ok=True)
@@ -33,7 +34,7 @@ binary.chmod(0o755)
 files = {
     'config.toml':'config.example.toml', '.env.example':'.env.example',
     'docker-compose.prod.yml':'docker-compose.prod.yml',
-    'docs/release-20260907.md':'README.md',
+    f'docs/release-{VERSION}.md':'README.md',
     'docs/forecast-tracking.md':'forecast-tracking.md',
     'scripts/backup-all-data.sh':'backup-all-data.sh',
 }
