@@ -219,6 +219,35 @@ pub fn run_daily_report(
     }
 }
 
+/// 卖出提示汇总:交易日 [09:35, 11:30) 内执行一次,汇总已推送过、仍未处理的止盈止损持仓。
+/// 执行后写心跳 `trade-exit-digest`,守护重启时读回,同日不重发。休市日只记 `last`。
+pub fn run_exit_digest(
+    conn: &Connection,
+    notifier: &dyn Notifier,
+    now: NaiveDateTime,
+    last: &mut Option<NaiveDate>,
+) {
+    if !due_daily_window(now, (9, 35), (11, 30), *last) {
+        return;
+    }
+    match crate::trade::calendar::is_trading_day(conn, now.date()) {
+        Ok(false) => *last = Some(now.date()),
+        Ok(true) => match crate::trade::exit_alerts::send_digests(conn, notifier, now.date()) {
+            Ok(n) => {
+                if n > 0 {
+                    println!("[trade] 已处理卖出提示汇总 {n} 份");
+                }
+                *last = Some(now.date());
+                if let Err(e) = store::beat(conn, "trade-exit-digest", now) {
+                    eprintln!("[trade] 卖出提示汇总标记写入失败: {e:#}");
+                }
+            }
+            Err(e) => eprintln!("[trade] 卖出提示汇总失败: {e:#}"),
+        },
+        Err(e) => eprintln!("[trade] 交易日历读取失败: {e:#}"),
+    }
+}
+
 /// 监听中断告警:推送给所有持有实盘仓位的用户(模拟盘持仓无需线下操作),返回推送用户数。
 pub fn alert_holders(conn: &Connection, notifier: &dyn Notifier, minutes: i64) -> Result<usize> {
     let (title, md) = render_monitor_down(minutes);
@@ -302,6 +331,13 @@ fn run_loop(
     let mut last_remind: Option<NaiveDate> = None;
     let mut last_probe: Option<NaiveDate> = None;
     let mut last_probe_failure: Option<NaiveDateTime> = None;
+    let mut last_exit_digest = match store::last_beat(&conn, "trade-exit-digest") {
+        Ok(t) => t.map(|t| t.date()),
+        Err(e) => {
+            eprintln!("[trade] 卖出提示汇总心跳读取失败,按未发过处理: {e:#}");
+            None
+        }
+    };
     let mut last_report = match store::last_beat(&conn, "trade-daily-report") {
         Ok(t) => t.map(|t| t.date()),
         Err(e) => {
@@ -373,12 +409,17 @@ fn run_loop(
                     if backoff.on_success() {
                         println!("[trade] 行情恢复,监听继续");
                     }
-                    notify_new_tickets(
+                    // 止盈止损同一持仓同类触发只推第一次;去重出错时宁可多推不漏推
+                    let to_push = crate::trade::exit_alerts::filter_new(
                         &conn,
-                        notifier.as_ref(),
                         &report.new_real_tickets,
-                        &cfg.link_base_url,
-                    );
+                        tick_now,
+                    )
+                    .unwrap_or_else(|e| {
+                        eprintln!("[trade] 止盈止损推送去重失败,本轮全部推送: {e:#}");
+                        report.new_real_tickets.clone()
+                    });
+                    notify_new_tickets(&conn, notifier.as_ref(), &to_push, &cfg.link_base_url);
                     for e in report
                         .errors
                         .iter()
@@ -448,6 +489,7 @@ fn run_loop(
                 eprintln!("[trade] 作废过期信号计划失败: {e:#}");
             }
 
+            run_exit_digest(&conn, notifier.as_ref(), now, &mut last_exit_digest);
             run_daily_report(&conn, notifier.as_ref(), &cfg, now, &mut last_report);
             delay
         }))
@@ -731,5 +773,42 @@ mod tests {
         run_daily_report(&c, &notifier, &off, at(23, 15, 40), &mut last);
         assert!(notifier.calls.borrow().is_empty(), "关闭日报不发");
         assert_eq!(last, None);
+    }
+
+    /// 卖出提示汇总:交易日 09:35–11:30 内发一次;重启后靠心跳不重发;休市日不发。
+    #[test]
+    fn exit_digest_runs_once_per_trading_day() {
+        let c = db();
+        let mut p = crate::trade::model::Position::empty(1, Account::Real, "000725");
+        p.qty = 500;
+        p.avg_cost = 5.802;
+        store::upsert_position(&c, &p, at(1, 10, 0)).unwrap();
+        c.execute(
+            "INSERT INTO trade_exit_alerts VALUES (1, '000725', 'stop', '5.8020', '2026-09-22 10:00:00', 5.3)",
+            [],
+        )
+        .unwrap();
+        let rec = FailingRecorder::default();
+        let mut last = None;
+        run_exit_digest(&c, &rec, at(23, 9, 34), &mut last);
+        assert!(rec.calls.borrow().is_empty(), "未到 09:35");
+        run_exit_digest(&c, &rec, at(23, 9, 35), &mut last);
+        assert_eq!(*rec.calls.borrow(), vec![1]);
+        run_exit_digest(&c, &rec, at(23, 10, 0), &mut last);
+        assert_eq!(rec.calls.borrow().len(), 1, "当日只发一次");
+        // 重启:从心跳读回
+        let mut restored = store::last_beat(&c, "trade-exit-digest")
+            .unwrap()
+            .map(|t| t.date());
+        run_exit_digest(&c, &rec, at(23, 10, 30), &mut restored);
+        assert_eq!(rec.calls.borrow().len(), 1, "重启不重发");
+        // 周六不发
+        let mut last = None;
+        run_exit_digest(&c, &rec, at(26, 9, 40), &mut last);
+        assert_eq!(rec.calls.borrow().len(), 1);
+        // 过了窗口不补发
+        let mut last = None;
+        run_exit_digest(&c, &rec, at(24, 11, 30), &mut last);
+        assert_eq!(rec.calls.borrow().len(), 1);
     }
 }

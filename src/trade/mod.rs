@@ -7,6 +7,7 @@ pub mod calendar;
 pub mod config;
 pub mod daemon;
 pub mod daily_signals;
+pub mod exit_alerts;
 pub mod exits;
 pub mod factor_signals;
 pub mod factor_store;
