@@ -105,6 +105,7 @@ table.tbl td.num,table.tbl th.num{text-align:right;font-variant-numeric:tabular-
   <span class="hb">实盘可用 <b id="acc-real">—</b></span>
   <span class="hb">模拟盘可用 <b id="acc-paper">—</b></span>
   <a href="/">返回主页</a>
+  <a href="/help" target="_blank">使用帮助</a>
 </div>
 <div class="wrap">
   <div class="tabs">

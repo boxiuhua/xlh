@@ -52,6 +52,7 @@ button.del{color:#c0392b;border-color:#e8b9b3}
   <a id="xlh-admin" href="/admin" style="display:none;color:#93c5fd">管理后台</a>
   <button onclick="xlhPwOpen()" style="padding:4px 10px;border:0;border-radius:6px;background:#374151;color:#fff;cursor:pointer">修改密码</button>
   <button onclick="xlhLogout()" style="padding:4px 10px;border:0;border-radius:6px;background:#374151;color:#fff;cursor:pointer">退出</button>
+  <a href="/help" target="_blank" style="padding:4px 10px;border-radius:6px;background:#065f46;color:#fff;text-decoration:none">使用帮助</a>
 </div>
 <div id="xlh-pw-mask" style="display:none;position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.5);align-items:center;justify-content:center">
   <div style="background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:10px;padding:18px;width:300px;font:13px system-ui">
@@ -2097,6 +2098,7 @@ pub const LOGIN_HTML: &str = r##"<!doctype html>
  .tab{display:flex;gap:8px;margin-bottom:12px} .tab button{background:#334155} .tab button.on{background:#3b82f6}
  .msg{min-height:18px;font-size:13px;color:#f87171;margin-top:8px}
 </style></head><body>
+<a href="/help" target="_blank" style="position:fixed;top:14px;right:18px;color:#93c5fd;font-size:14px;text-decoration:none">使用帮助</a>
 <div class="card">
   <div class="tab"><button id="tlogin" class="on" onclick="mode('login')">登录</button><button id="treg" onclick="mode('register')">注册</button></div>
   <h1 id="title">登录</h1>

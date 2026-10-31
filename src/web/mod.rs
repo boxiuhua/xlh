@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod help;
 pub mod page;
 pub mod stock;
 pub mod trade;
@@ -391,6 +392,7 @@ pub fn router(state: AuthState) -> Router {
         .route("/", get(index))
         .route("/healthz", get(healthz))
         .route("/login", get(page::login_html_handler))
+        .route("/help", get(help::help_page))
         .route("/trade", get(trade_page::trade_page))
         .route("/trade/t/:id", get(trade_page::signed_ticket_page))
         .route("/api/auth/register", post(auth::handlers::register))
@@ -2143,5 +2145,48 @@ mod tests {
             toml::Value::Array(a) => assert_eq!(a.len(), 2),
             _ => panic!("oversold 应为数组"),
         }
+    }
+
+    /// 使用帮助:公开页面(登录页上也要能看「登不上」的排查),由内置手册渲染。
+    #[tokio::test]
+    async fn help_page_renders_manual_without_login() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+        let resp = super::router(push_state())
+            .oneshot(Request::builder().uri("/help").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(
+            html.contains("<h1>xlh 平台使用手册</h1>"),
+            "{}",
+            &html[..html.len().min(400)]
+        );
+        assert!(html.contains("<table>"), "表格要渲染成 table");
+        assert!(html.contains("常见问题"));
+        assert!(html.contains("<title>xlh · 使用帮助</title>"));
+    }
+
+    #[test]
+    fn every_page_has_help_button() {
+        for (name, html) in [
+            ("主页", super::page::INDEX_HTML),
+            ("登录", super::page::LOGIN_HTML),
+            ("交易", super::trade_page::TRADE_HTML),
+        ] {
+            assert!(
+                html.contains(r#"href="/help""#) && html.contains("使用帮助"),
+                "{name} 缺少使用帮助按钮"
+            );
+        }
+        assert!(
+            super::auth::admin::ADMIN_HTML.contains(r#"href="/help""#),
+            "管理后台缺少使用帮助"
+        );
     }
 }

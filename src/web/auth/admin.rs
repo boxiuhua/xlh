@@ -280,7 +280,7 @@ pub async fn push_history_detail(
     }
 }
 
-const ADMIN_HTML: &str = r##"<!doctype html>
+pub(crate) const ADMIN_HTML: &str = r##"<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>xlh · 管理后台</title>
 <style>
@@ -292,7 +292,7 @@ const ADMIN_HTML: &str = r##"<!doctype html>
  code{background:#1e293b;padding:2px 6px;border-radius:4px}
  a{color:#93c5fd}
 </style></head><body>
-<h1>xlh 管理后台 · <a href="/">返回主界面</a></h1>
+<h1>xlh 管理后台 · <a href="/">返回主界面</a> · <a href="/help" target="_blank">使用帮助</a></h1>
 <div id="ov"></div>
 
 <h2>发码</h2>
