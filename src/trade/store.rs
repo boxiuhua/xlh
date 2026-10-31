@@ -245,6 +245,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     )
     .context("补建 trade_strategy_plans.risk 失败")?;
     crate::trade::factor_store::migrate(conn)?;
+    crate::trade::exit_alerts::migrate(conn)?;
     Ok(())
 }
 
@@ -1608,7 +1609,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(n, 20, "含多因子 4 张表");
+        assert_eq!(n, 21, "含多因子 4 张表、止盈止损提示表");
     }
 
     #[test]
