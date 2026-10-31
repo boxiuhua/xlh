@@ -17,7 +17,7 @@ def run(*args):
 def checksum(path):
     with path.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-    path.with_name(path.name + '.sha256').write_text(f'{digest}  {path.name}\n', encoding='ascii')
+    path.with_name(path.name + '.sha256').write_text(f'{digest}  {path.name}\n', encoding='ascii', newline='\n')  # Linux 上 sha256sum -c 不认 CRLF
     return digest
 
 image_info = json.loads(run('docker', 'image', 'inspect', IMAGE))[0]
